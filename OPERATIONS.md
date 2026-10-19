@@ -112,6 +112,14 @@ The packaged service must instantiate `BrokerServiceEntrypoint` with `createMacO
 
 ## Incident note: personal service down after reboot (2026-10-06)
 
+**Current recovery guidance (2026-10-19).** The weekly host image cleanup was
+confirmed to delete the pinned task image even though its recovery tag existed.
+The original image was restored from its digest-verified archive, and the
+`com.yapweijun.docker-prune` LaunchAgent now uses `docker image prune -f` so it
+retains tagged runtime images. Do not reintroduce `image prune -a` without
+explicitly protecting startup dependencies. See
+[the recovery evidence](evidence/2026-10-19-startup-image-recovery.md).
+
 **Symptom.** After a Mac restart, pm2 `mac-operator-personal` sat in `waiting restart` (70 restarts), nothing listened on `127.0.0.1:3443`, and auto-deploy logged `mac-operator-personal is not online`.
 
 **Root cause.** The installed profile was `v2` (development). Startup builds a Docker inspector against the pinned socket `~/.docker/run/docker.sock`. Docker Desktop did not come up after the reboot, so startup threw `ENOENT` and `personal-service.ts` swallowed it into the generic `Personal service failed closed` message. `GUI_HELPER_UNAVAILABLE` in the same log is only a warning.
