@@ -79,7 +79,7 @@ async function passwordPrompt(label: string): Promise<string> {
 }
 
 async function newPassword() {
-  const password = await passwordPrompt("Password (14+ characters): ");
+  const password = await passwordPrompt("Password (8+ characters): ");
   const confirmation = await passwordPrompt("Repeat password: ");
   if (password !== confirmation) throw new Error("Passwords do not match");
   return createPassword(password);

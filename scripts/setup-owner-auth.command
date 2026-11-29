@@ -35,7 +35,7 @@ fi
 read 'OWNER_USERNAME?Username [yapweijun]: '
 OWNER_USERNAME="${OWNER_USERNAME:-yapweijun}"
 print 'ChatGPT callback configured automatically.'
-print 'Next: enter a NEW password twice (14+ characters). Input will be hidden.'
+print 'Next: enter a NEW password twice (8+ characters). Input will be hidden.'
 exec node "$REPOSITORY_ROOT/packages/auth/dist/cli.js" init \
   --dir "$AUTH_DIRECTORY" --username "$OWNER_USERNAME" \
   --issuer https://mac.yapweijun1996.com/ --port 3444 \

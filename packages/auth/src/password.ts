@@ -16,7 +16,7 @@ export async function derivePassword(password: string, salt: string): Promise<st
 }
 
 export async function createPassword(password: string): Promise<{ salt: string; passwordHash: string }> {
-  if (password.length < 14 || Buffer.byteLength(password) > 1024) throw new Error("Use a password of 14 or more characters (maximum 1024 bytes)");
+  if (password.length < 8 || Buffer.byteLength(password) > 1024) throw new Error("Use a password of 8 or more characters (maximum 1024 bytes)");
   const salt = randomBytes(32).toString("hex");
   return { salt, passwordHash: await derivePassword(password, salt) };
 }
