@@ -56,8 +56,8 @@ async function provision(root: string, revision: string) {
   const terminalProfile = auth.grantProfile === "o1";
   const guiProfile = auth.grantProfile === "g1" || terminalProfile;
   const writeProfile = auth.grantProfile === "w1" || guiProfile;
-  // Hosted Claude connectors are enabled only by their exact callback, and only for the read-only profile.
-  const claudeConnector = auth.grantProfile === "r1" && auth.allowedRedirectUris.includes("https://claude.ai/api/mcp/auth_callback");
+  // Hosted Claude connectors are enabled only by their exact callback, for the read-only or explicit owner-terminal profile.
+  const claudeConnector = (auth.grantProfile === "r1" || terminalProfile) && auth.allowedRedirectUris.includes("https://claude.ai/api/mcp/auth_callback");
   const data = join(root, "personal"); const runtime = join(data, "run");
   if (Buffer.byteLength(join(runtime, "broker.sock")) >= 104) throw new Error("Runtime socket path is too long");
   mkdirSync(data, { mode: 0o700 }); mkdirSync(runtime, { mode: 0o700 });

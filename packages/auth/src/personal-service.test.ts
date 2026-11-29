@@ -179,3 +179,42 @@ async function initAuthForProject(project: string, argumentsValue: string[]): Pr
     else process.env.MAC_OPERATOR_PROJECT_ROOT = previous;
   }
 }
+
+for (const [name, profile, redirect, enabled] of [
+  ["the Claude callback on r1", "r1", "https://claude.ai/api/mcp/auth_callback", true],
+  ["another callback on r1", "r1", "https://client.example.test/callback", false],
+  ["a look-alike callback on r1", "r1", "https://claude.ai/api/mcp/auth_callback2", false],
+  ["the Claude callback on w1", "w1", "https://claude.ai/api/mcp/auth_callback", false],
+  ["the Claude callback on o1", "o1", "https://claude.ai/api/mcp/auth_callback", true]
+] as const) test(`personal provisioning ${enabled ? "enables" : "withholds"} legacy compatibility for ${name}`, async () => {
+  if (process.platform !== "darwin" || process.getuid?.() === 0) return;
+  const root = await realpath(await mkdtemp("/tmp/mac-cc-service-"));
+  const project = await realpath(await mkdtemp(join(homedir(), ".mac-cc-project-")));
+  const tlsDirectory = join(root, "tls");
+  const credentialsPath = join(root, "credentials.env");
+  try {
+    await mkdir(join(project, ".git"), { mode: 0o700 });
+    await mkdir(tlsDirectory, { mode: 0o700 });
+    await writeFile(credentialsPath, "MAC_OPERATOR_USERNAME=owner\nMAC_OPERATOR_PASSWORD=test-only-long-owner-passphrase\n", { mode: 0o600 });
+    await initAuthForProject(project, ["init", "--dir", join(root, "auth"), "--env-file", credentialsPath,
+      "--redirect-uri", redirect, "--issuer", "https://mac.example.test/", "--grant-profile", profile]);
+    await execFileAsync("/usr/bin/openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes",
+      "-keyout", join(tlsDirectory, "edge.key"), "-out", join(tlsDirectory, "edge.crt"), "-days", "1",
+      "-subj", "/CN=mac.example.test", "-addext", "subjectAltName=DNS:mac.example.test",
+      "-addext", "basicConstraints=critical,CA:TRUE"], { cwd: "/", timeout: 10_000, maxBuffer: 64 * 1024 });
+    await chmod(join(tlsDirectory, "edge.key"), 0o600);
+    await chmod(join(tlsDirectory, "edge.crt"), 0o600);
+    await copyFile(join(tlsDirectory, "edge.crt"), join(tlsDirectory, "origin-ca.crt"));
+    await chmod(join(tlsDirectory, "origin-ca.crt"), 0o600);
+    await execFileAsync(process.execPath, [join(process.cwd(), "packages/auth/dist/personal-service.js"), "init", root, "abcdef0"], {
+      cwd: process.cwd(), env: { ...process.env, MAC_OPERATOR_PROJECT_ROOT: project }, timeout: 20_000, maxBuffer: 64 * 1024
+    });
+    const edge = JSON.parse(await readFile(join(root, "personal/edge-service.json"), "utf8")) as
+      { primaryLegacyCompatibility?: boolean; allowedOrigins: string[] };
+    assert.equal(edge.primaryLegacyCompatibility, enabled ? true : undefined);
+    assert.equal(edge.allowedOrigins.includes("claude.ai"), enabled);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(project, { recursive: true, force: true });
+  }
+});
