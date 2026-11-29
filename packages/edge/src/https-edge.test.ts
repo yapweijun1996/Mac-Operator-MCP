@@ -698,3 +698,52 @@ test("saved-client protocol retains owner authorization and modern V2 isolation"
     });
   } finally { await edge.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test("opt-in primary legacy compatibility serves only authenticated, versioned stateless clients", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mac-edge-primary-legacy-"));
+  const options = baseOptions();
+  options.primaryLegacyCompatibility = true;
+  options.gateway = { async execute(tool): Promise<BrokerResult> {
+    return { ok: true, request_id: `legacy-${tool}`, tool, result_class: "SUCCEEDED",
+      data: tool === "mac_capabilities" ? { protocol_version: "0.1", contract_version: "0.1", capabilities: [
+        { name: "mac_health", scopes: ["mac.control.read"], planned: true, implemented: true, enabled: true, contract_version: "0.1" }
+      ] } : { overall: "healthy", components: [] }, warnings: [], truncated: false,
+      verification: { required: false, status: "not_required", strategy: "component_health_result_validation" }, duration_ms: 1 };
+  } };
+  const { certificatePath, keyPath } = await createTestCertificate(directory);
+  options.tlsCertificate = await readFile(certificatePath);
+  options.tlsPrivateKey = await readFile(keyPath);
+  const edge = createHttpsMcpEdge(options);
+  try {
+    edge.server.listen(0, "127.0.0.1");
+    await once(edge.server, "listening");
+    const address = edge.server.address();
+    assert.ok(address && typeof address === "object");
+    const fetch = createPinnedFetch(address.port);
+    const url = new URL(`https://edge.example.test:${address.port}/mcp`);
+    const post = (body: unknown, headers: Record<string, string> = {}, token: string | null = "test-token") => fetch(url, {
+      method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream",
+        ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, body: JSON.stringify(body) });
+    const initialize = (protocolVersion: string) => ({ jsonrpc: "2.0", id: "init", method: "initialize",
+      params: { protocolVersion, capabilities: {}, clientInfo: { name: "hosted-client", version: "1.0" } } });
+    const listTools = { jsonrpc: "2.0", id: "list", method: "tools/list", params: {} };
+    assert.equal((await post(initialize("2025-11-25"), {}, null)).status, 401);
+    assert.equal((await post(initialize("2025-03-26"))).status, 400);
+    assert.equal((await post(initialize("2025-11-25"), { "MCP-Protocol-Version": "2025-06-18" })).status, 400);
+    assert.equal((await post(listTools)).status, 400);
+    assert.equal((await post([listTools], { "MCP-Protocol-Version": "2025-11-25" })).status, 400);
+    for (const version of ["2025-06-18", "2025-11-25"]) {
+      const client = new Client({ name: "hosted-client", version: "1.0" }, {
+        versionNegotiation: { mode: "legacy" }, supportedProtocolVersions: [version] });
+      const transport = new StreamableHTTPClientTransport(url, {
+        authProvider: { token: async () => "test-token" }, fetch, onInsufficientScope: "throw" });
+      try {
+        await client.connect(transport);
+        assert.equal(client.getNegotiatedProtocolVersion(), version);
+        assert.deepEqual((await client.listTools()).tools.map(tool => tool.name), ["mac_health"]);
+        const result = await client.callTool({ name: "mac_health", arguments: {} });
+        assert.equal(result.isError, undefined, JSON.stringify(result));
+      } finally { await client.close(); }
+    }
+  } finally { await edge.close(); await rm(directory, { recursive: true, force: true }); }
+});

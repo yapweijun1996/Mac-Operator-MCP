@@ -263,6 +263,9 @@ test("terminal connection opt-in requires the exact root V2 scope profile and ow
     oauthStatusLocalServerName: "issuer.example.test", oauthStatusLocalCaPath: "/Users/operator/data/ca.crt",
     ownerTerminalConnection: true });
   assert.deepEqual(validateEdgeServiceStartupConfig(config), config);
+  const legacy = { ...config, primaryLegacyCompatibility: true };
+  assert.deepEqual(validateEdgeServiceStartupConfig(legacy), legacy);
+  assert.throws(() => validateEdgeServiceStartupConfig({ ...config, primaryLegacyCompatibility: "true" } as never), /boolean/u);
   assert.throws(() => validateEdgeServiceStartupConfig({ ...config, ownerTerminalConnection: "true" } as never), /boolean/u);
   assert.throws(() => validateEdgeServiceStartupConfig({ ...config, issuerId: "external-issuer" }), /unchanged personal V2/u);
   assert.throws(() => validateEdgeServiceStartupConfig({ ...config, oauthScopes: [...V2_CODING_SCOPES, "mac.terminal.exec"] }), /unchanged personal V2/u);

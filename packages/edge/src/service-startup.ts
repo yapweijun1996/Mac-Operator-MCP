@@ -29,7 +29,7 @@ const CONFIG_KEYS = new Set([
   "policyVersion", "sourceRevision", "contractVersion", "ipcTimeoutMs", "maxIpcResponseBytes",
   "rateLimitWindowMs", "rateLimitMaxRequests", "rateLimitMaxKeys",
   "oauthStatusUrl", "oauthStatusKeyPath", "oauthStatusKeyDigest", "oauthStatusLocalUrl",
-  "oauthStatusLocalServerName", "oauthStatusLocalCaPath", "ownerTerminalConnection"
+  "oauthStatusLocalServerName", "oauthStatusLocalCaPath", "ownerTerminalConnection", "primaryLegacyCompatibility"
 ]);
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const REVISION_PATTERN = /^[0-9a-f]{7,64}$/u;
@@ -73,6 +73,7 @@ export interface EdgeServiceStartupConfig {
   allowedOrigins: string[];
   oauthScopes?: string[];
   ownerTerminalConnection?: boolean;
+  primaryLegacyCompatibility?: boolean;
   requiredScopes?: string[];
   policyVersion: string;
   sourceRevision: string;
@@ -341,6 +342,9 @@ export function validateEdgeServiceStartupConfig(value: unknown): EdgeServiceSta
   if (record.ownerTerminalConnection !== undefined && typeof record.ownerTerminalConnection !== "boolean") {
     throw new Error("Owner terminal connection opt-in must be boolean");
   }
+  if (record.primaryLegacyCompatibility !== undefined && typeof record.primaryLegacyCompatibility !== "boolean") {
+    throw new Error("Primary legacy compatibility opt-in must be boolean");
+  }
   if (record.ownerTerminalConnection === true) {
     const context = ownerTerminalOAuthContext(new URL(oauthIssuer));
     const codingScopes = oauthScopes?.includes("mac.docker.read")
@@ -365,6 +369,7 @@ export function validateEdgeServiceStartupConfig(value: unknown): EdgeServiceSta
     tlsCertificatePath, tlsPrivateKeyPath, bindHost, bindPort, resourceServerUrl, oauthIssuer, issuerId,
     authorizationEndpoint, tokenEndpoint, jwksUri, allowedHosts, allowedOrigins,
     ...(record.ownerTerminalConnection === undefined ? {} : { ownerTerminalConnection: record.ownerTerminalConnection as boolean }),
+    ...(record.primaryLegacyCompatibility === undefined ? {} : { primaryLegacyCompatibility: record.primaryLegacyCompatibility as boolean }),
     ...(oauthScopes === undefined ? {} : { oauthScopes }), ...(requiredScopes === undefined ? {} : { requiredScopes }), policyVersion,
     sourceRevision, contractVersion,
     ipcTimeoutMs: boundedInteger(record.ipcTimeoutMs, 100, 180_000, "Edge IPC timeout"),
@@ -499,6 +504,7 @@ export async function createEdgeServiceFromStartupConfig(options: {
       bindHost: config.bindHost,
       allowedHosts: config.allowedHosts,
       allowedOrigins: config.allowedOrigins,
+      ...(config.primaryLegacyCompatibility === true ? { primaryLegacyCompatibility: true } : {}),
       tlsCertificate: tls.certificate,
       tlsPrivateKey: tls.privateKey,
       oauthIssuer: issuer,

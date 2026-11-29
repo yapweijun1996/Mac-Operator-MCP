@@ -56,6 +56,8 @@ async function provision(root: string, revision: string) {
   const terminalProfile = auth.grantProfile === "o1";
   const guiProfile = auth.grantProfile === "g1" || terminalProfile;
   const writeProfile = auth.grantProfile === "w1" || guiProfile;
+  // Hosted Claude connectors are enabled only by their exact callback, and only for the read-only profile.
+  const claudeConnector = auth.grantProfile === "r1" && auth.allowedRedirectUris.includes("https://claude.ai/api/mcp/auth_callback");
   const data = join(root, "personal"); const runtime = join(data, "run");
   if (Buffer.byteLength(join(runtime, "broker.sock")) >= 104) throw new Error("Runtime socket path is too long");
   mkdirSync(data, { mode: 0o700 }); mkdirSync(runtime, { mode: 0o700 });
@@ -95,7 +97,8 @@ async function provision(root: string, revision: string) {
       oauthStatusUrl: new URL("/oauth/status", auth.issuer).href, oauthStatusKeyPath: join(data, "status.key"), oauthStatusKeyDigest: digest(statusKey),
       oauthStatusLocalUrl: `https://127.0.0.1:${auth.port}/oauth/status`, oauthStatusLocalServerName: new URL(auth.issuer).hostname,
       oauthStatusLocalCaPath: join(data, "auth-status-ca.crt"),
-      allowedHosts: [new URL(auth.issuer).hostname], allowedOrigins: ["chatgpt.com", new URL(auth.issuer).hostname],
+      allowedHosts: [new URL(auth.issuer).hostname], allowedOrigins: ["chatgpt.com", ...(claudeConnector ? ["claude.ai"] : []), new URL(auth.issuer).hostname],
+      ...(claudeConnector ? { primaryLegacyCompatibility: true } : {}),
       oauthScopes: [...scopes], requiredScopes: [...(writeProfile ? W1_READ_SCOPES : READ_SCOPES)],
       policyVersion: "policy-1", sourceRevision: revision, contractVersion: "0.1", ipcTimeoutMs: terminalProfile ? 180_000 : guiProfile ? 30_000 : 5000, maxIpcResponseBytes: 1048576,
       rateLimitWindowMs: 60000, rateLimitMaxRequests: 100, rateLimitMaxKeys: 100 });
