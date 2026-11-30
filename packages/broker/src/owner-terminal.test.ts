@@ -154,6 +154,20 @@ test("Broker owner terminal requires scope and delegation, audits before executi
     assert.equal(store.requestRecord(`terminal-${sequence}`)?.state, "SUCCEEDED");
     // Opening a second handle runs the same startup ledger integrity check a service restart does.
     new BrokerStore(join(root, "broker.sqlite")).close();
+    // A shell can still exit 0 after the supervisor ended it (output cap or timeout). The Job is `failed`, so it
+    // must not claim exit code 0: that row is contradictory and stops the next start.
+    const capped = { ...args, command: "trap 'exit 0' TERM; head -c 200000 /dev/zero | tr '\\0' a; sleep 5", idempotency_key: "capped-exit-zero" };
+    const limited = await call(capped);
+    assert.equal(limited.ok, true, JSON.stringify(limited));
+    assert.equal(validate(limited), true, ajv.errorsText(validate.errors));
+    const limitedJob = store.ownedJobByIdempotencyKey("capped-exit-zero", "principal-1")!;
+    assert.equal(limitedJob.state, "failed"); assert.equal(limitedJob.truncated, true); assert.equal(limitedJob.exitCode, null);
+    new BrokerStore(join(root, "broker.sqlite")).close();
+    const slow = { command: "trap 'exit 0' TERM; sleep 5", cwd: root, idempotency_key: "timeout-exit-zero", timeout_ms: 500 };
+    assert.equal((await call(slow)).result_class, "TIMEOUT");
+    assert.equal((await call(slow)).ok, true, "a replay reports the stored failed Job");
+    assert.equal(store.ownedJobByIdempotencyKey("timeout-exit-zero", "principal-1")!.exitCode, null);
+    new BrokerStore(join(root, "broker.sqlite")).close();
     assert.equal(store.auditEventExists("terminal-3", "intent"), true);
     assert.equal(store.auditEventExists("terminal-3", "completion"), true);
     const pending = call({ command: "printf started > cancel-started; sleep 5; printf late > cancel-late", cwd: root, idempotency_key: "cancel-operation" });

@@ -3358,6 +3358,10 @@ export class BrokerStore {
       if (current.cancelRequested && outcome.state === "completed") {
         throw new BrokerError("CANCELLED", "Job cancellation was requested before completion");
       }
+      // The supervisor can fail an owner-terminal command (output cap, timeout, leftover processes) whose shell
+      // still exits 0. A failed Job claiming exit 0 is rejected by the startup ledger check, so record no exit code.
+      const recordedExitCode = OWNER_TERMINAL_JOB_TOOLS.has(current.tool) && outcome.state === "failed" && exitCode === 0
+        ? null : exitCode;
       this.database.prepare(`
         UPDATE jobs SET state = ?, result_class = ?, finished_at_ms = ?, exit_code = ?,
           stdout_text = ?, stderr_text = ?, output_truncated = ?, process_metadata_json = CASE WHEN ? = 'unknown' THEN process_metadata_json ELSE '' END,
@@ -3369,7 +3373,7 @@ export class BrokerStore {
           lease_heartbeat_at_ms = NULL, lease_expires_at_ms = NULL, revision = revision + 1
         WHERE job_id = ? AND owner_principal_id = ?
       `).run(
-        outcome.state, outcome.resultClass, outcome.finishedAtMs, exitCode,
+        outcome.state, outcome.resultClass, outcome.finishedAtMs, recordedExitCode,
         stdout.value, stderr.value, outcome.truncated === true || stdout.truncated || stderr.truncated ? 1 : 0,
         outcome.state, outcome.state, outcome.state, outcome.state, outcome.state, jobId, principalId
       );
