@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import { BrokerStore } from "../packages/broker/dist/index.js";
-
-const script = fileURLToPath(new URL("./repair-audit-anchor.mjs", import.meta.url));
+import { repairAuditAnchor, RepairRefused } from "./repair-audit-anchor.mjs";
 
 /** A private state directory whose anchor was last published after `anchored` of `total` events. */
 function fixture(t, total, anchored) {
@@ -33,29 +30,25 @@ function fixture(t, total, anchored) {
   return { data, open, anchor: () => readFileSync(join(data, "audit.anchor"), "utf8") };
 }
 
-const repair = (data, ...args) => spawnSync(process.execPath, ["--no-warnings", script, data, ...args], { encoding: "utf8" });
+const repair = (data, options) => repairAuditAnchor(data, options).join("\n");
+const refused = (data, reason) => assert.throws(() => repair(data, { apply: true }),
+  error => error instanceof RepairRefused && reason.test(error.message));
 
 test("an anchor one event behind is reported without change, then repaired on request", t => {
   const { data, open, anchor } = fixture(t, 3, 2);
   const before = anchor();
   assert.throws(open, /does not match the persisted audit tail/u);
-  const checked = repair(data);
-  assert.equal(checked.status, 0, checked.stderr);
-  assert.match(checked.stdout, /^REPAIRABLE: anchor 2, database 3 /u);
+  assert.match(repair(data), /^REPAIRABLE: anchor 2, database 3 /u);
   assert.equal(anchor(), before);
-  const applied = repair(data, "--apply");
-  assert.equal(applied.status, 0, applied.stderr);
-  assert.match(applied.stdout, /APPLIED: anchor now at 3/u);
+  assert.match(repair(data, { apply: true }), /APPLIED: anchor now at 3/u);
   open().close();
-  assert.match(repair(data).stdout, /^CONSISTENT/u);
+  assert.match(repair(data), /^CONSISTENT/u);
 });
 
 test("an anchor two events behind is refused", t => {
   const { data, anchor } = fixture(t, 3, 1);
   const before = anchor();
-  const result = repair(data, "--apply");
-  assert.equal(result.status, 3);
-  assert.match(result.stderr, /not exactly one event/u);
+  refused(data, /not exactly one event/u);
   assert.equal(anchor(), before);
 });
 
@@ -65,9 +58,7 @@ test("a tampered unanchored event is refused", t => {
   database.prepare("UPDATE audit_events SET result_class = 'FORGED' WHERE sequence = 3").run();
   database.close();
   const before = anchor();
-  const result = repair(data, "--apply");
-  assert.equal(result.status, 3);
-  assert.match(result.stderr, /hash chain failed/u);
+  refused(data, /hash chain failed/u);
   assert.equal(anchor(), before);
 });
 
@@ -75,8 +66,6 @@ test("a forged anchor signature is refused", t => {
   const { data, anchor } = fixture(t, 3, 2);
   writeFileSync(join(data, "audit.anchor"), anchor().replace(/"mac":"[a-f0-9]{64}"/u, `"mac":"${"0".repeat(64)}"`));
   const before = anchor();
-  const result = repair(data, "--apply");
-  assert.equal(result.status, 3);
-  assert.match(result.stderr, /signature or key identity/u);
+  refused(data, /signature or key identity/u);
   assert.equal(anchor(), before);
 });
