@@ -1,5 +1,18 @@
 # Mac-Operator-MCP Progress
 
+## Outage from a full disk and an audit anchor lag: RECOVERED — 2026-12-01
+
+The data volume filled with temporary copies from unrelated work. The service
+crashed at 15:18 with the audit anchor one committed event behind SQLite, and
+every restart then failed closed with `Audit anchor does not match the persisted
+audit tail`. Freeing space alone did not recover it. The owner ran
+`scripts/repair-audit-anchor.zsh` (anchor 10373 to 10374); the service stayed up,
+and screenshot, window click and typing passed through the hosted connector.
+Desktop-level click, browser actions and secure fields were not tested.
+
+Open: the startup failure message hides the underlying error, and nothing warns
+before the disk fills.
+
 ## Owner desktop enablement and one-command script: DONE — 2026-12-01
 
 The owner enabled persistent desktop computer use on the running O1 service

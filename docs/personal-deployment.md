@@ -626,3 +626,16 @@ boundary against a client that already has owner terminal access. The backups
 contain private keys; keep them private and delete old ones when no longer
 needed.
 
+
+## Audit anchor one event behind
+
+If the service exits with `Personal service failed closed` after a crash or a full disk, the audit anchor may be one
+committed event behind SQLite. Startup then reports `Audit anchor does not match the persisted audit tail` internally
+and never recovers on its own. Free disk space first, then run from Terminal:
+
+    scripts/repair-audit-anchor.zsh
+
+The script proceeds only when the anchor signature is valid, the whole hash chain verifies and exactly one event
+extends the anchored one. It asks for confirmation, stops the service, backs up the full state, republishes the anchor
+and starts the service. It refuses every other mismatch. It does not restore the backup by itself, because that would
+discard audit records written after the repair.
