@@ -599,3 +599,30 @@ force. See [desktop delegation](gui-computer-use.md#explicit-desktop-delegation)
 for persistence, revocation and compatible-reader rollback requirements, and
 [desktop observation](gui-computer-use.md#desktop-observation-and-action-loop)
 for capture modes and coordinate conversion.
+
+### One-command enablement
+
+On a Mac whose personal service already runs from a built checkout under a
+LaunchAgent, with state at `~/Library/Application Support/MacOperator`, the owner
+can run the whole procedure from Terminal:
+
+```sh
+scripts/enable-full-access.zsh
+```
+
+The script requires an interactive terminal and a typed `yes`. It refuses while
+Jobs are queued or running, stops the service, copies the state to a new
+`MacOperator-backups/full-access-<time>/state` directory, runs the
+`computer-use` opt-in with the checkout's `HEAD` revision, starts the service
+and checks that the same process stays running. If the opt-in fails or the
+service does not stay up, it restores the copy. Build the checkout first; the
+script does not build, install or grant macOS permissions.
+
+Staying up is not a readiness check, so verify the live MCP route as described
+above. "Full access" here means desktop computer use only: it adds no root
+privilege or tools, and protected fields and sensitive submissions keep their
+rules. The terminal prompt prevents accidental runs and is not a security
+boundary against a client that already has owner terminal access. The backups
+contain private keys; keep them private and delete old ones when no longer
+needed.
+
