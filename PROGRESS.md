@@ -1,5 +1,23 @@
 # Mac-Operator-MCP Progress
 
+## Owner desktop enablement and one-command script: DONE — 2026-12-01
+
+The owner enabled persistent desktop computer use on the running O1 service
+(`policy-2`). A `mac_app_focus` of Chrome that had been denied for missing
+approval then succeeded. Click, typing and desktop capture were not tested.
+
+`scripts/enable-full-access.zsh` repeats the procedure with a new backup per
+run and restores it on failure. It passed stubbed success, cancel, active-Job,
+failed opt-in, crash-loop and non-interactive cases; it has not run against a
+live service.
+
+Open observation: a failed-state copy dated 2026-11-30 beside the live state is
+in desktop mode. A link to the ledger fix in `9c32b1e` is inferred from timing
+and not verified.
+
+Details: [troubleshooting](docs/gui-computer-use.md#troubleshooting-a-gui-approval-denial)
+and [one-command enablement](docs/personal-deployment.md#one-command-enablement).
+
 ## Current BUG-51 through BUG-53 remediation and Git integration: DONE — 2026-10-15
 
 Project discovery now merges directory pages by canonical root/type before

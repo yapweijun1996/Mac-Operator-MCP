@@ -639,6 +639,37 @@ revoked records. Disable desktop delegation to stop issuance; for a binary/state
 rollback restore the complete consistent stopped-state backup instead of
 mixing old readers with new records or partially restored policy/config files.
 
+## Troubleshooting a GUI approval denial
+
+`POLICY_DENIED: No valid approval matches this mutation` on `mac_app_focus`
+or another GUI action, while `mac_capabilities` reports the GUI tools enabled
+and the helper, Accessibility and Screen Recording permissions granted, points
+to missing owner GUI consent rather than a macOS permission. OAuth scopes and
+terminal access do not create that consent.
+
+- `/approval/access` only lists and revokes existing grants. It cannot create
+  one, so do not send the owner there to grant access.
+- Browser only: open `/approval?request_id=<denied request id>` on the Auth
+  origin before the preview expires (ten minutes for focus), sign in and choose
+  the browser grant. This route is read from the source and was not exercised in
+  the 2026-12-01 session below.
+- Chrome and Safari without a click: check whether the owner expected
+  [default browser access](#default-browser-access). The 2026-12-01 installation
+  did not have `defaultBrowserAccess` set.
+- Ordinary desktop apps: the owner runs
+  [one-command enablement](personal-deployment.md#one-command-enablement) or the
+  offline [desktop delegation](#explicit-desktop-delegation). An agent must not
+  run either one to widen its own access.
+
+Before changing the state, look beside the state directory for earlier backups
+or failed copies and find out why they exist. Take each backup into a new
+directory: repeating a copy into the same one after the upgrade overwrites the
+rollback point.
+
+On 2026-12-01 the offline delegation on an O1 installation moved the policy from
+`policy-1` to `policy-2`, and a previously denied `mac_app_focus` of Chrome then
+succeeded and was verified. Click, typing and desktop capture were not tested.
+
 ## Dock hit-testing correction (2026-09-27)
 
 A live click at the Selenium form's ordinary text input was blocked by a Dock
