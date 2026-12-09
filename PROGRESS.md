@@ -1,5 +1,43 @@
 # Mac-Operator-MCP Progress
 
+## Session slots held by hung requests: FIX CODED, NOT DEPLOYED — 2026-12-09
+
+From 10:19Z every MCP call returned `Session request capacity is exhausted`. Eight
+`mac_capabilities` requests (received 10:04:55Z to 10:07:32Z) stayed RUNNING for
+over 40 minutes and filled the per-session limit of 8. Before 10:04:55Z the same
+tool always answered at once, the GUI helper was last launched at 10:03:00Z and
+never again, and the supervisor had no child process and an idle event loop. So
+the requests waited on a promise that never settled before the helper was
+started. A process sample of the stuck service then showed all four libuv
+threadpool workers blocked inside the kernel `open()` call for the whole sample,
+so every later `fs.promises` call queued behind them with nothing to wake it.
+The file those four opens target is not known (identifying it needs root), nor
+what first blocked them. The same files open instantly from a fresh process, and
+the probe run alone took 130 ms. Nothing bounded such a wait, because the
+probe's 2.5 s deadline only limits child processes, and a client that retries
+every 20 s turned one lost promise into a full outage.
+
+Fix: `Broker.guiHelperStatus` gives up after 5 s with `GUI_HELPER_PROBE_TIMEOUT`
+(fail closed), and every read-only request is failed with a retryable TIMEOUT at
+its tool timeout plus 5 s, which releases its slot. Both log a warning naming the
+tool. Mutations are unchanged, because they must not claim a command did not run.
+A thread-pool watchdog covers the case those cannot: it tests a file call every 10 s
+and, after 3 silent checks, logs `THREADPOOL_STARVED` and exits for launchd to restart.
+Tests: two new cases in `gui-helper-broker.test.ts`; the broker package passed in
+an isolated copy once the fault-injection native module was built. Restarting
+the service clears the stuck slots, as `reconcileInterruptedRequests` fails
+interrupted read-only requests at startup.
+
+## Startup failure reason and low disk warning: CODE DONE, NOT DEPLOYED — 2026-12-01
+
+A failed start now logs a second `Failure (...)` line with safe fields only. The
+supervisor logs `LOW_DISK_SPACE` below 5 GiB and shows a rate-limited macOS
+notification. In an isolated copy: build, typecheck, lint, process-boundary and
+doc checks passed, auth tests passed 187/187, and a temporary anchor lag printed
+the mismatch reason. Broker and edge tests were not rerun. The notification
+script compiles but was not shown. The running service still has the previous
+build until it is rebuilt and restarted.
+
 ## Outage from a full disk and an audit anchor lag: RECOVERED — 2026-12-01
 
 The data volume filled with temporary copies from unrelated work. The service

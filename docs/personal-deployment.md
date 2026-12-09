@@ -630,8 +630,9 @@ needed.
 ## Audit anchor one event behind
 
 If the service exits with `Personal service failed closed` after a crash or a full disk, the audit anchor may be one
-committed event behind SQLite. Startup then reports `Audit anchor does not match the persisted audit tail` internally
-and never recovers on its own. Free disk space first, then run from Terminal:
+committed event behind SQLite. The line after it in `~/Library/Logs/MacOperator/service.log` then reads
+`Failure (start): Error "Audit anchor does not match the persisted audit tail"`, and the service never recovers on its
+own. Free disk space first, then run from Terminal:
 
     scripts/repair-audit-anchor.zsh
 
@@ -639,3 +640,24 @@ The script proceeds only when the anchor signature is valid, the whole hash chai
 extends the anchored one. It asks for confirmation, stops the service, backs up the full state, republishes the anchor
 and starts the service. It refuses every other mismatch. It does not restore the backup by itself, because that would
 discard audit records written after the repair.
+
+## Startup failure reason and low disk warning
+
+After `Personal service failed closed`, the log has a `Failure (...)` line with the error name, errno code, source
+location and, for this repository's own plain messages, the message. Other message text is withheld because it can quote
+protected file content.
+
+While running, the supervisor checks free space on the state volume every 10 minutes. Below 5 GiB it logs
+`LOW_DISK_SPACE` on each check and shows a macOS notification at most once every 6 hours. The notification depends on
+the owner's macOS notification settings, so the log line is the reliable record. The warning does not stop the service.
+
+## Every MCP call says `Session request capacity is exhausted`
+
+Requests are stuck in the running state and hold all 8 slots of the session. Check read-only:
+`SELECT tool, state, received_at_ms FROM requests WHERE state = 'RUNNING'` on `broker.sqlite`.
+Restart the LaunchAgent to clear them. With the deadline fix in place, `GUI_HELPER_PROBE_TIMEOUT` and
+`REQUEST_DEADLINE` lines in `service.log` name the tool that stopped answering.
+If a process sample of the service shows its `libuv-worker` threads all inside `open`, no file call can finish.
+The supervisor checks this every 10 seconds, and after 3 silent checks it logs `THREADPOOL_STARVED` and kills itself (a normal exit would
+wait for the blocked threads) so launchd restarts it within about a minute.
+

@@ -69,7 +69,7 @@ import type { RootHelperSnapshotRequestAuthority } from "./root-helper-snapshot-
 import { AppInventoryInspectorImpl, validateAppListRequest, type AppInventoryInspector } from "./app-inspector.js";
 import { AppControlInspectorImpl, normalizeAppId, validateAppFocusRequest, validateAppOpenRequest, type AppControlInspector } from "./app-control.js";
 import { isBoundedBrowserNavigation, MacUiInspectorImpl, UiSnapshotRegistry, VISUAL_ACTION_NAMES, validateSensitiveUiTarget, validateUiActionRequest, validateUiObserveRequest, validateUiTypeRequest, validateUiVisualActionRequest, type UiActionName, type UiCaptureMode, type UiInputKey, type UiInspector, type UiSnapshotRecord, type UiVisualActionOptions } from "./ui-inspector.js";
-import { MacGuiHelperReadinessProbe, guiReadinessPermissions, type GuiHelperReadinessProbe } from "./gui-helper-readiness.js";
+import { MacGuiHelperReadinessProbe, guiReadinessPermissions, type GuiHelperReadiness, type GuiHelperReadinessProbe } from "./gui-helper-readiness.js";
 import { requiresAccessibilityPermission, type GuiPublicEnablement } from "./gui-readiness.js";
 import { requiresDeveloperReadiness, type DeveloperPublicEnablement } from "./developer-readiness.js";
 import { PrivilegedHelperJobExecutor, type PrivilegedHelperJobExecutionInput, type PrivilegedHelperJobExecutionOutcome } from "./privileged-helper-executor.js";
@@ -128,6 +128,10 @@ export interface BrokerOptions {
   allowedClockSkewMs?: number;
   /** Maximum number of concurrently executing requests per principal/session. */
   maxActiveRequestsPerSession?: number;
+  /** Hard bound on one GUI readiness probe; the probe's own deadline cannot cover a promise that never settles. */
+  guiProbeTimeoutMs?: number;
+  /** Extra time a read-only request gets beyond its tool timeout before it is failed and its session slot released. */
+  readDeadlineGraceMs?: number;
   /** Maximum number of concurrently admitted requests across this Broker store. */
   maxActiveRequestsGlobal?: number;
   /** Maximum number of concurrently admitted requests for each capability family. */
@@ -191,6 +195,8 @@ const MAX_REQUEST_AGE_MS = 600_000;
 const MAX_SESSION_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 const MAX_CLOCK_SKEW_MS = 60_000;
 const DEFAULT_MAX_ACTIVE_REQUESTS_PER_SESSION = 8;
+const DEFAULT_GUI_PROBE_TIMEOUT_MS = 5_000;
+const DEFAULT_READ_DEADLINE_GRACE_MS = 5_000;
 const MAX_ACTIVE_REQUESTS_PER_SESSION = 64;
 const DEFAULT_MAX_ACTIVE_REQUESTS_GLOBAL = 64;
 const MAX_ACTIVE_REQUESTS_GLOBAL = 256;
@@ -246,6 +252,8 @@ export class Broker {
   private readonly maxRequestAgeMs: number;
   private readonly allowedClockSkewMs: number;
   private readonly maxActiveRequestsPerSession: number;
+  private readonly guiProbeTimeoutMs: number;
+  private readonly readDeadlineGraceMs: number;
   private readonly maxActiveRequestsGlobal: number;
   private readonly maxActiveRequestsByFamily: Readonly<Record<CapabilityFamily, number>>;
   private readonly now: () => number;
@@ -288,6 +296,8 @@ export class Broker {
     this.maxRequestAgeMs = options.maxRequestAgeMs ?? 60_000;
     this.allowedClockSkewMs = options.allowedClockSkewMs ?? 5_000;
     this.maxActiveRequestsPerSession = options.maxActiveRequestsPerSession ?? DEFAULT_MAX_ACTIVE_REQUESTS_PER_SESSION;
+    this.guiProbeTimeoutMs = options.guiProbeTimeoutMs ?? DEFAULT_GUI_PROBE_TIMEOUT_MS;
+    this.readDeadlineGraceMs = options.readDeadlineGraceMs ?? DEFAULT_READ_DEADLINE_GRACE_MS;
     this.maxActiveRequestsGlobal = options.maxActiveRequestsGlobal ?? DEFAULT_MAX_ACTIVE_REQUESTS_GLOBAL;
     this.now = options.now ?? Date.now;
     if (!Number.isSafeInteger(this.maxRequestAgeMs) || this.maxRequestAgeMs < 1 || this.maxRequestAgeMs > MAX_REQUEST_AGE_MS ||
@@ -407,8 +417,36 @@ export class Broker {
       .map((state) => state.tool);
   }
 
-  async guiHelperStatus() {
-    return this.guiHelperReadiness?.probe();
+  async guiHelperStatus(): Promise<GuiHelperReadiness | undefined> {
+    const probe = this.guiHelperReadiness?.probe();
+    if (probe === undefined) return undefined;
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<GuiHelperReadiness>(resolve => {
+      timer = setTimeout(() => {
+        console.warn(`GUI_HELPER_PROBE_TIMEOUT: readiness probe did not settle within ${this.guiProbeTimeoutMs} ms`);
+        resolve({ installed: false, identity_valid: false, accessibility: null, screen_recording: null,
+          transport: "launchservices", reason: "GUI_HELPER_PROBE_TIMEOUT" });
+      }, this.guiProbeTimeoutMs);
+      timer.unref();
+    });
+    try { return await Promise.race([probe, expired]); }
+    finally { clearTimeout(timer); probe.catch(() => undefined); }
+  }
+
+  /** A read-only request that never settles would hold its session slot forever; fail it instead. Mutations keep their own outcome rules. */
+  private async withReadDeadline<T>(request: BrokerRequest, toolPolicy: { mutation: boolean; timeoutMs: number }, work: Promise<T>): Promise<T> {
+    if (toolPolicy.mutation) return work;
+    const limitMs = toolPolicy.timeoutMs + this.readDeadlineGraceMs;
+    let timer: NodeJS.Timeout | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        console.warn(`REQUEST_DEADLINE: ${request.tool} ${request.requestId} exceeded ${limitMs} ms and was failed`);
+        reject(new BrokerError("TIMEOUT", "Read-only request exceeded its deadline", true));
+      }, limitMs);
+      timer.unref();
+    });
+    try { return await Promise.race([work, expired]); }
+    finally { clearTimeout(timer); work.catch(() => undefined); }
   }
 
   private runtimeCapabilityDisabledReason(toolName: string): string | undefined {
@@ -1822,7 +1860,7 @@ export class Broker {
           warnings: started.result.warnings, truncated: false, verification: started.result.verification,
           duration_ms: Math.max(0, this.now() - startedAt) };
       }
-      const dispatched = await this.dispatch(request, policy, execution, toolPolicy);
+      const dispatched = await this.withReadDeadline(request, toolPolicy, this.dispatch(request, policy, execution, toolPolicy));
       // Re-check every normalized target immediately before publishing a
       // success. Multi-root inspections keep additional targets in the
       // execution plan; a policy change on any one of them must fail closed.

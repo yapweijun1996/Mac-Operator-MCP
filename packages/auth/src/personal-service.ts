@@ -22,6 +22,9 @@ import { readAuthFile, runAuthCli } from "./cli.js";
 import { configSchema, G1_SCOPES, G1_TOOLS, READ_SCOPES, READ_TOOLS, W1_READ_SCOPES, W1_SCOPES, W1_TOOLS, ownerTools, scopesForGrantProfile, developmentTools, developmentPolicyScopes } from "./contracts.js";
 import { configureIssuerNetwork } from "./issuer-network.js";
 import { enableConnectionDiagnostics } from "./connection-diagnostics.js";
+import { describeStartupFailure } from "./startup-diagnostics.js";
+import { createDiskSpaceMonitor } from "./disk-space-monitor.js";
+import { createThreadpoolWatchdog } from "./threadpool-watchdog.js";
 import { buildR1TargetRules, r1FilesystemRoots } from "./r1-policy.js";
 import { assertO1Policy, assertG1Policy, assertW1Policy, buildO1TargetRules, buildG1TargetRules, buildW1TargetRules, w1FilesystemRoots, w1ProjectRoot } from "./w1-policy.js";
 import { upgradePersonalDevelopment } from "./personal-development-upgrade.js";
@@ -158,7 +161,20 @@ async function start(root: string) {
   const stop = () => { stopping = true; wake(); };
   process.once("SIGTERM", stop); process.once("SIGINT", stop);
   const key = readAuthFile(join(data, "edge.key"), 32);
+  // Started before the store opens so a full volume is reported even when startup then fails.
+  const diskSpace = createDiskSpaceMonitor({ directory: data, notify: availableGiB => {
+    // The only interpolated value is a number formatted by the monitor.
+    execFile("/usr/bin/osascript", ["-e", `display notification "Only ${availableGiB} GiB free. Free space now." with title "Mac Operator: disk almost full"`],
+      { cwd: "/", env: { PATH: "/usr/bin:/bin" }, shell: false, timeout: 10_000, maxBuffer: 4096 },
+      error => { if (error) console.warn("LOW_DISK_SPACE_NOTIFICATION_FAILED"); });
+  } });
+  // SIGKILL, not process.exit: a normal exit waits for the blocked worker threads and would never finish. The kill is
+  // safe because audit appends and anchor publication are synchronous, so a timer cannot interrupt them. The child
+  // processes exit when their IPC channel to this supervisor disconnects.
+  const threadpool = createThreadpoolWatchdog({ onStarved: () => process.kill(process.pid, "SIGKILL") });
   try {
+    diskSpace.start();
+    threadpool.start();
     const config = configSchema.parse(JSON.parse(readAuthFile(join(root, "auth/auth-config.json")).toString()));
     if (config.grantProfile === "d1") throw new Error("Personal service accepts only r1, w1, g1, or o1 OAuth grants");
     const edgeConfig = validateEdgeServiceStartupConfig(JSON.parse(readAuthFile(join(data, "edge-service.json")).toString()));
@@ -317,6 +333,7 @@ async function start(root: string) {
     console.log(`Personal ${config.grantProfile} supervisor running; capabilities: ${expectedTools.join(", ")}.`);
     await stopped;
   } finally {
+    diskSpace.stop(); threadpool.stop();
     try { browserApprovalController?.sessions.close(); } catch { failed = true; }
     stopping = true;
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
@@ -473,7 +490,10 @@ async function main() {
 }
 // IPC channels used by the supervisor/PM2 otherwise keep a stopped process
 // alive after all listeners close, preventing the manager from recovering it.
-main().then(() => process.exit(0)).catch(() => {
+main().then(() => process.exit(0)).catch((error: unknown) => {
   console.error("Personal service failed closed; check protected configuration and service prerequisites.");
+  // The mode is echoed only when it is a plain command word.
+  const mode = /^[a-z-]{1,32}$/u.test(process.argv[2] ?? "") ? process.argv[2] : "unknown mode";
+  console.error(`Failure (${mode}): ${describeStartupFailure(error)}`);
   process.exit(1);
 });

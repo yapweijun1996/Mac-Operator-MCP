@@ -31,7 +31,7 @@ interface CapabilitiesData {
   permissions: { name: string; granted: boolean; reason?: string }[];
 }
 
-async function fixture(probe: GuiHelperReadinessProbe, guiEnabled = true, desktop = false) {
+async function fixture(probe: GuiHelperReadinessProbe, guiEnabled = true, desktop = false, extra: { toolTimeoutMs?: number; broker?: Record<string, unknown> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "mac-operator-gui-helper-broker-"));
   const store = new BrokerStore(join(directory, "broker.sqlite"));
   const key = randomBytes(32);
@@ -40,6 +40,7 @@ async function fixture(probe: GuiHelperReadinessProbe, guiEnabled = true, deskto
   for (const tool of [...ACCESSIBILITY_BOUND_GUI_TOOLS, "mac_app_open", "mac_terminal_exec"]) {
     tools.set(tool, { ...tools.get(tool)!, enabled: tool === "mac_terminal_exec" || guiEnabled });
   }
+  if (extra.toolTimeoutMs !== undefined) tools.set("mac_capabilities", { ...tools.get("mac_capabilities")!, timeoutMs: extra.toolTimeoutMs });
   const policy = {
     ...base,
     tools,
@@ -57,7 +58,7 @@ async function fixture(probe: GuiHelperReadinessProbe, guiEnabled = true, deskto
   };
   let observations = 0;
   const broker = new Broker({
-    store, policy, guiHelperReadiness: probe, guiPublicEnablement: "production", now: () => NOW, ordinaryGuiApplications: desktop,
+    store, policy, guiHelperReadiness: probe, guiPublicEnablement: "production", now: () => NOW, ordinaryGuiApplications: desktop, ...extra.broker,
     edgeAuthenticationKeys: new EdgeKeyring([{ edgeId: "edge-1", keyId: "edge-key-1", key,
       notBeforeMs: NOW - 60_000, expiresAtMs: NOW + 60_000 }]),
     ownerTerminalExecutor: {
@@ -348,5 +349,29 @@ test("capability negotiation never launches GUI readiness when no GUI tool is en
     assert.equal(probes, 0);
     assert.equal(data.capabilities.find(value => value.name === "mac_health")?.enabled, true);
     assert.equal(data.capabilities.find(value => value.name === "mac_terminal_exec")?.enabled, true);
+  } finally { await context.close(); }
+});
+
+test("a GUI readiness probe that never settles is failed closed and frees the session slot", async () => {
+  const context = await fixture({ probe: () => new Promise<GuiHelperReadiness>(() => {}) }, true, false, { broker: { guiProbeTimeoutMs: 50, maxActiveRequestsPerSession: 2 } });
+  try {
+    for (let index = 0; index < 4; index++) {
+      const data = capabilities(await context.call("mac_capabilities"));
+      assert.equal(data.capabilities.find(value => value.name === "mac_ui_observe")?.reason, "GUI_HELPER_PROBE_TIMEOUT");
+    }
+    assert.equal((await context.call("mac_health")).ok, true, "a hung probe must not exhaust the session");
+  } finally { await context.close(); }
+});
+
+test("a read-only request that never settles is failed at its deadline and frees the session slot", async () => {
+  const context = await fixture({ probe: () => new Promise<GuiHelperReadiness>(() => {}) }, true, false,
+    { toolTimeoutMs: 50, broker: { guiProbeTimeoutMs: 600_000, readDeadlineGraceMs: 0, maxActiveRequestsPerSession: 2 } });
+  try {
+    for (let index = 0; index < 3; index++) {
+      const result = await context.call("mac_capabilities");
+      assert.equal(result.ok, false);
+      if (!result.ok) { assert.equal(result.result_class, "TIMEOUT"); assert.equal(result.error.retryable, true); }
+    }
+    assert.equal((await context.call("mac_health")).ok, true, "timed-out requests must release their slots");
   } finally { await context.close(); }
 });
