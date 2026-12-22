@@ -11,8 +11,13 @@ the requests waited on a promise that never settled before the helper was
 started. A process sample of the stuck service then showed all four libuv
 threadpool workers blocked inside the kernel `open()` call for the whole sample,
 so every later `fs.promises` call queued behind them with nothing to wake it.
-The file those four opens target is not known (identifying it needs root), nor
-what first blocked them. The same files open instantly from a fresh process, and
+The restart on 2026-12-09 19:19 reproduced it: the new supervisor blocked on its
+first `open()` of a `package.json` under `~/Documents`, the log showed the sandbox
+asking TCC about `node` and getting no Full Disk Access, and the service started
+only after the owner answered a macOS access prompt on screen. So the likely
+cause is a pending Documents-folder consent that headless `node` cannot answer
+(inferred, the dialog itself was not seen). The four earlier blocked opens were
+not matched to a path. The same files open instantly from a fresh process, and
 the probe run alone took 130 ms. Nothing bounded such a wait, because the
 probe's 2.5 s deadline only limits child processes, and a client that retries
 every 20 s turned one lost promise into a full outage.

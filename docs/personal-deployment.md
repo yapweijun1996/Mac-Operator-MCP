@@ -661,3 +661,8 @@ If a process sample of the service shows its `libuv-worker` threads all inside `
 The supervisor checks this every 10 seconds, and after 3 silent checks it logs `THREADPOOL_STARVED` and kills itself (a normal exit would
 wait for the blocked threads) so launchd restarts it within about a minute.
 
+After a restart, if the supervisor stays silent and `sample <pid>` shows the main thread in `open` while reading a
+`package.json`, macOS is waiting for an answer to a file-access prompt for `node` (the checkout lives in
+`~/Documents`). Answer the prompt on the Mac screen, or grant Full Disk Access to the Homebrew `node` binary. Moving the
+deployed copy out of `~/Documents` would remove the dependency.
+
