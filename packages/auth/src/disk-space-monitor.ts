@@ -9,7 +9,7 @@ export interface DiskSpaceMonitorOptions {
   /** Directory whose volume holds the Broker state. */
   directory: string;
   /** Owner-visible alert; the log line is written regardless. */
-  notify(availableGiB: string): void;
+  notify(availableGiB: string): void | Promise<void>;
   availableBytes?: (directory: string) => Promise<number>;
   now?: () => number;
   warn?: (line: string) => void;
@@ -33,7 +33,8 @@ export function createDiskSpaceMonitor(options: DiskSpaceMonitorOptions) {
       warn(`LOW_DISK_SPACE: ${availableGiB} GiB free on the state volume; free space before audit writes fail`);
       if (notifiedAt !== undefined && now() - notifiedAt < RENOTIFY_MS) return;
       notifiedAt = now();
-      options.notify(availableGiB);
+      try { await options.notify(availableGiB); }
+      catch { notifiedAt = undefined; warn("LOW_DISK_SPACE_NOTIFICATION_FAILED"); }
     } catch { warn("DISK_SPACE_CHECK_FAILED: free space on the state volume is unknown"); }
   };
   return {

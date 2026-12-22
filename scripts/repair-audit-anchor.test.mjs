@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { BrokerStore } from "../packages/broker/dist/index.js";
-import { repairAuditAnchor, RepairRefused } from "./repair-audit-anchor.mjs";
+import { BrokerServiceInstanceLock, BrokerStore } from "../packages/broker/dist/index.js";
+import { applyUnderServiceLock, repairAuditAnchor, RepairRefused } from "./repair-audit-anchor.mjs";
 
 /** A private state directory whose anchor was last published after `anchored` of `total` events. */
 function fixture(t, total, anchored) {
@@ -68,4 +68,15 @@ test("a forged anchor signature is refused", t => {
   const before = anchor();
   refused(data, /signature or key identity/u);
   assert.equal(anchor(), before);
+});
+
+test("apply is refused while a live service holds the instance lock", async t => {
+  const { data, anchor } = fixture(t, 3, 2);
+  mkdirSync(join(data, "run"), { mode: 0o700 });
+  const lock = await BrokerServiceInstanceLock.acquire(join(data, "run", "service.lock"));
+  const before = anchor();
+  await assert.rejects(applyUnderServiceLock(data), error => error instanceof RepairRefused && /instance lock/u.test(error.message));
+  assert.equal(anchor(), before);
+  await lock.close();
+  assert.match((await applyUnderServiceLock(data)).join("\n"), /APPLIED: anchor now at 3/u);
 });

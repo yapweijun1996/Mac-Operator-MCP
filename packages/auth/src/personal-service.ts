@@ -162,12 +162,12 @@ async function start(root: string) {
   process.once("SIGTERM", stop); process.once("SIGINT", stop);
   const key = readAuthFile(join(data, "edge.key"), 32);
   // Started before the store opens so a full volume is reported even when startup then fails.
-  const diskSpace = createDiskSpaceMonitor({ directory: data, notify: availableGiB => {
+  const diskSpace = createDiskSpaceMonitor({ directory: data, notify: availableGiB => new Promise<void>((resolve, reject) => {
     // The only interpolated value is a number formatted by the monitor.
     execFile("/usr/bin/osascript", ["-e", `display notification "Only ${availableGiB} GiB free. Free space now." with title "Mac Operator: disk almost full"`],
       { cwd: "/", env: { PATH: "/usr/bin:/bin" }, shell: false, timeout: 10_000, maxBuffer: 4096 },
-      error => { if (error) console.warn("LOW_DISK_SPACE_NOTIFICATION_FAILED"); });
-  } });
+      error => { if (error) reject(error); else resolve(); });
+  }) });
   // SIGKILL, not process.exit: a normal exit waits for the blocked worker threads and would never finish. The kill is
   // safe because audit appends and anchor publication are synchronous, so a timer cannot interrupt them. The child
   // processes exit when their IPC channel to this supervisor disconnects.

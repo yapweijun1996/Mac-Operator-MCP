@@ -9,8 +9,9 @@ import type { ProcessExecutionResult } from "./process-supervisor.js";
 import { guiLauncherFailureError } from "./gui-launcher-errors.js";
 
 export interface GuiHelperReadiness {
-  installed: boolean;
-  identity_valid: boolean;
+  /** null: the check did not finish, so nothing is known either way. */
+  installed: boolean | null;
+  identity_valid: boolean | null;
   accessibility: boolean | null;
   screen_recording: boolean | null;
   transport: "launchservices";
@@ -125,8 +126,8 @@ export class MacGuiHelperReadinessProbe implements GuiHelperReadinessProbe {
 
 export function guiReadinessPermissions(state: GuiHelperReadiness): { name: string; granted: boolean; reason: string }[] {
   const permissions = [
-    { name: "gui_helper_installed", granted: state.installed },
-    { name: "gui_helper_identity_valid", granted: state.identity_valid },
+    { name: "gui_helper_installed", granted: state.installed === true },
+    { name: "gui_helper_identity_valid", granted: state.identity_valid === true },
     { name: "gui_helper_launchservices", granted: state.accessibility !== null && state.screen_recording !== null },
     { name: "accessibility", granted: state.accessibility === true },
     { name: "screen_recording", granted: state.screen_recording === true }

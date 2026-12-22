@@ -367,10 +367,11 @@ test("a read-only request that never settles is failed at its deadline and frees
   const context = await fixture({ probe: () => new Promise<GuiHelperReadiness>(() => {}) }, true, false,
     { toolTimeoutMs: 50, broker: { guiProbeTimeoutMs: 600_000, readDeadlineGraceMs: 0, maxActiveRequestsPerSession: 2 } });
   try {
-    for (let index = 0; index < 3; index++) {
+    for (let index = 0; index < 5; index++) {
       const result = await context.call("mac_capabilities");
       assert.equal(result.ok, false);
-      if (!result.ok) { assert.equal(result.result_class, "TIMEOUT"); assert.equal(result.error.retryable, true); }
+      // Four abandoned reads may still be running; the fifth is refused without starting.
+      if (!result.ok) { assert.equal(result.result_class, index < 4 ? "TIMEOUT" : "CONFLICT"); assert.equal(result.error.retryable, true); }
     }
     assert.equal((await context.call("mac_health")).ok, true, "timed-out requests must release their slots");
   } finally { await context.close(); }

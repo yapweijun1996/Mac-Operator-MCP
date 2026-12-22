@@ -197,6 +197,8 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 const DEFAULT_MAX_ACTIVE_REQUESTS_PER_SESSION = 8;
 const DEFAULT_GUI_PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_READ_DEADLINE_GRACE_MS = 5_000;
+/** Timed-out reads of one tool that may still be running before that tool is refused; matches the libuv pool size. */
+const MAX_ABANDONED_READS_PER_TOOL = 4;
 const MAX_ACTIVE_REQUESTS_PER_SESSION = 64;
 const DEFAULT_MAX_ACTIVE_REQUESTS_GLOBAL = 64;
 const MAX_ACTIVE_REQUESTS_GLOBAL = 256;
@@ -286,6 +288,7 @@ export class Broker {
   private readonly jobLeaseOwnerId: string;
   private readonly activeRequestsBySession = new Map<string, number>();
   private readonly activeAsyncTasks = new Map<string, Promise<void>>();
+  private readonly abandonedReads = new Map<string, number>();
   private closing = false;
   private closePromise: Promise<void> | undefined;
 
@@ -424,7 +427,7 @@ export class Broker {
     const expired = new Promise<GuiHelperReadiness>(resolve => {
       timer = setTimeout(() => {
         console.warn(`GUI_HELPER_PROBE_TIMEOUT: readiness probe did not settle within ${this.guiProbeTimeoutMs} ms`);
-        resolve({ installed: false, identity_valid: false, accessibility: null, screen_recording: null,
+        resolve({ installed: null, identity_valid: null, accessibility: null, screen_recording: null,
           transport: "launchservices", reason: "GUI_HELPER_PROBE_TIMEOUT" });
       }, this.guiProbeTimeoutMs);
       timer.unref();
@@ -434,13 +437,26 @@ export class Broker {
   }
 
   /** A read-only request that never settles would hold its session slot forever; fail it instead. Mutations keep their own outcome rules. */
-  private async withReadDeadline<T>(request: BrokerRequest, toolPolicy: { mutation: boolean; timeoutMs: number }, work: Promise<T>): Promise<T> {
-    if (toolPolicy.mutation) return work;
+  private async withReadDeadline<T>(request: BrokerRequest, toolPolicy: { mutation: boolean; timeoutMs: number }, start: () => Promise<T>): Promise<T> {
+    if (toolPolicy.mutation) return start();
+    const tool = request.tool;
+    // A timed-out read cannot be cancelled, so bound how many may still be running before starting another.
+    if ((this.abandonedReads.get(tool) ?? 0) >= MAX_ABANDONED_READS_PER_TOOL) {
+      throw new BrokerError("CONFLICT", "Earlier timed-out requests for this tool are still running", true);
+    }
+    const work = start();
+    const settled = (): void => {
+      const remaining = (this.abandonedReads.get(tool) ?? 0) - 1;
+      if (remaining > 0) this.abandonedReads.set(tool, remaining);
+      else this.abandonedReads.delete(tool);
+    };
     const limitMs = toolPolicy.timeoutMs + this.readDeadlineGraceMs;
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         console.warn(`REQUEST_DEADLINE: ${request.tool} ${request.requestId} exceeded ${limitMs} ms and was failed`);
+        this.abandonedReads.set(tool, (this.abandonedReads.get(tool) ?? 0) + 1);
+        work.then(settled, settled);
         reject(new BrokerError("TIMEOUT", "Read-only request exceeded its deadline", true));
       }, limitMs);
       timer.unref();
@@ -1252,6 +1268,9 @@ export class Broker {
       }
       if (requiresAccessibilityPermission(request.tool) && this.guiHelperReadiness) {
         const gui = await this.guiHelperStatus();
+        if (gui?.installed === null) {
+          throw new BrokerError("PRECONDITION_FAILED", `${gui.reason ?? "GUI_HELPER_PERMISSION_PROBE_FAILED"}: GUI helper readiness could not be determined`);
+        }
         if (!gui?.installed || !gui.identity_valid) {
           throw new BrokerError("PRECONDITION_FAILED", "GUI_HELPER_UNAVAILABLE: Mac Operator GUI helper is missing or failed identity validation");
         }
@@ -1860,7 +1879,7 @@ export class Broker {
           warnings: started.result.warnings, truncated: false, verification: started.result.verification,
           duration_ms: Math.max(0, this.now() - startedAt) };
       }
-      const dispatched = await this.withReadDeadline(request, toolPolicy, this.dispatch(request, policy, execution, toolPolicy));
+      const dispatched = await this.withReadDeadline(request, toolPolicy, () => this.dispatch(request!, policy, execution, toolPolicy));
       // Re-check every normalized target immediately before publishing a
       // success. Multi-root inspections keep additional targets in the
       // execution plan; a policy change on any one of them must fail closed.

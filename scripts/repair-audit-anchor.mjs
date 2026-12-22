@@ -4,7 +4,7 @@
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-import { AuditAnchorManager, BrokerStore } from "../packages/broker/dist/index.js";
+import { AuditAnchorManager, BrokerServiceInstanceLock, BrokerStore } from "../packages/broker/dist/index.js";
 import { readAuthFile } from "../packages/auth/dist/cli.js";
 
 const KEY_ID = "personal-audit-1";
@@ -55,11 +55,21 @@ export function repairAuditAnchor(data, { apply = false } = {}) {
   return lines;
 }
 
+/** Applies only while holding the service's own instance lock, so no running service can append during the repair. */
+export async function applyUnderServiceLock(data) {
+  let lock;
+  try { lock = await BrokerServiceInstanceLock.acquire(join(data, "run", "service.lock")); }
+  catch (error) { refuse(`could not take the service instance lock: ${error.message}`); }
+  try { return repairAuditAnchor(data, { apply: true }); }
+  finally { await lock.close(); }
+}
+
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [directory, flag] = process.argv.slice(2);
   try {
     if (directory === undefined || (flag !== undefined && flag !== "--apply")) refuse("usage: <STATE>/personal [--apply]");
-    for (const line of repairAuditAnchor(resolve(directory), { apply: flag === "--apply" })) console.log(line);
+    const data = resolve(directory);
+    for (const line of flag === "--apply" ? await applyUnderServiceLock(data) : repairAuditAnchor(data)) console.log(line);
   } catch (error) {
     if (!(error instanceof RepairRefused)) throw error;
     console.error(`REFUSED: ${error.message}`);

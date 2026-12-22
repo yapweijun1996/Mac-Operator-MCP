@@ -32,7 +32,7 @@ test("disk monitor warns while low and rate limits the owner notification", asyn
   let free = LOW_DISK_BYTES; let time = 0;
   const lines: string[] = []; const notices: string[] = [];
   const monitor = createDiskSpaceMonitor({ directory: "/", availableBytes: async () => free, now: () => time,
-    warn: line => lines.push(line), notify: value => notices.push(value) });
+    warn: line => lines.push(line), notify: value => { notices.push(value); } });
   await monitor.check();
   assert.deepEqual([lines.length, notices.length], [0, 0]);
   free = 1024 ** 3;
@@ -44,6 +44,14 @@ test("disk monitor warns while low and rate limits the owner notification", asyn
   free = LOW_DISK_BYTES; await monitor.check();
   free = 0; await monitor.check();
   assert.equal(notices.length, 3, "recovering re-arms the notification");
+});
+
+test("disk monitor retries the notification at the next check when delivery fails", async () => {
+  let attempts = 0;
+  const monitor = createDiskSpaceMonitor({ directory: "/", availableBytes: async () => 0, warn: () => {},
+    notify: async () => { if (++attempts === 1) throw new Error("refused"); } });
+  await monitor.check(); await monitor.check(); await monitor.check();
+  assert.equal(attempts, 2);
 });
 
 test("watchdog fires once when the file-system probe never answers", async () => {
