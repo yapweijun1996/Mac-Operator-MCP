@@ -1,5 +1,12 @@
 # Mac-Operator-MCP Progress
 
+## Running code moved out of ~/Documents: DEPLOYED — 2026-12-24
+
+The service runs from `~/MacOperator-app` (clone of `main` at `1db5233`), live since 22:38 +08, about 7 s offline. Before the
+switch the clone passed the full suite (2,467 passed, 19 skipped, 0 failed). After it, `mac_health`, `mac_capabilities`,
+`mac_terminal_exec` and the public metadata route succeeded. A restart while `~/Documents` access is unanswered was not
+tested. Deploy and rollback steps: `docs/personal-deployment.md`, "Where the running code lives".
+
 ## Code review of auth, broker and edge: ALL 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
 
 | Commit | Change | Live since (+08) |

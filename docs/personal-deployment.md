@@ -723,8 +723,20 @@ When one of these limits is reached, the supervisor logs `READS_STUCK` with the 
 start, so a cause that is still there cannot cause a restart loop. Fix the cause: unmount the dead volume or answer the
 prompt. If the reads finish by themselves, the tool works again and no restart happens.
 
-After a restart, if the supervisor stays silent and `sample <pid>` shows the main thread in `open` while reading a
-`package.json`, macOS is waiting for an answer to a file-access prompt for `node` (the checkout lives in
-`~/Documents`). Answer the prompt on the Mac screen, or grant Full Disk Access to the Homebrew `node` binary. Moving the
-deployed copy out of `~/Documents` would remove the dependency.
+## Where the running code lives
 
+Since 2026-12-24 the LaunchAgent runs `~/MacOperator-app`, a separate clone of `main`, not the working checkout under
+`~/Documents`. `personal/edge-service.json` points `packageRoot` and `contractsDirectory` at the same clone. Startup does
+not compare `packageRoot` with the running code, so change both together with the LaunchAgent.
+
+To deploy: wait until no job is queued or running, stop the LaunchAgent, back up the state and `packages/*/dist`, then in
+`~/MacOperator-app` run `git pull --ff-only` and `npm run build` with Node 24 (also `npm ci` when `package-lock.json`
+changed, and the broker's `build:native` when `packages/broker/native/` changed), and start the service. Building the
+checkout under `~/Documents` no longer changes the running service. Run the owner scripts in `scripts/` from
+`~/MacOperator-app`: they find the LaunchAgent by their own path.
+
+Rollback to the old location: restore the LaunchAgent and `edge-service.json` from
+`MacOperator-backups/move-checkout-20261224-223838`, then start the service.
+
+The move means startup no longer reads `~/Documents`. Tools that read or write files there still do, so macOS can still
+ask `node` for access; answer the prompt on the Mac screen, or grant Full Disk Access to the Homebrew `node` binary.
