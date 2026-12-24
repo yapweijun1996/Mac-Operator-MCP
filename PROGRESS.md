@@ -1,6 +1,6 @@
 # Mac-Operator-MCP Progress
 
-## Code review of auth, broker and edge: 10 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
+## Code review of auth, broker and edge: 11 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
 
 | Commit | Change | Live since (+08) |
 |---|---|---|
@@ -30,9 +30,10 @@ every write needs an owner approval. The request records kept on this installati
 at once, input and output, stop, and a new session afterwards. The expired lease itself was only tested with a simulated
 clock. Full local suite: 2,447 passed, 19 skipped, 0 failed.
 
-Fixed, not deployed: a patch over several files that is stopped (authority, timeout, cancellation, shutdown) now restores the
-files it already changed, or names the ones it could not restore. TypeScript only, no native rebuild.
-Full local suite: 2,456 passed, 19 skipped, 0 failed.
+`09e1dd8`, live since 16:49: a patch over several files that is stopped (authority, timeout, cancellation, shutdown) restores
+the files it already changed, or names the ones it could not restore. Checked with the deployed build on scratch folders; the
+live tool was not exercised, because every write needs an owner approval. Full local suite: 2,456 passed, 19 skipped, 0 failed.
+The connector got 401 until 16:50:37, because its 300 s access token expired during the restart; it then refreshed by itself.
 
 Open, not started: the limit on hung reads misses reads that are still waiting, and blocks the
 tool until a restart once reached; one deleted worktree folder breaks the worktree list. The recovery of old jobs
