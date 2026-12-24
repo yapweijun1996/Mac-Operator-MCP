@@ -1,6 +1,6 @@
 # Mac-Operator-MCP Progress
 
-## Audit ledger full, every request refused: FIX TESTED ON A COPY, NOT DEPLOYED — 2026-12-24
+## Audit ledger full, every request refused: FIXED AND DEPLOYED — 2026-12-24
 
 At 06:33Z the ledger reached its default bound of 100,000 events (57 MiB of the 128 MiB byte bound), and every MCP call
 returned `Audit retention bound reached`. The chain and the anchor were intact. About 65% of the events came from
@@ -18,7 +18,12 @@ and readback of 100,000 events verified with the database hash unchanged; startu
 reconciled; at 200,000 events startup took 4.9 s, the next append was refused and the export still worked (2.4 GB peak
 memory). Full suite: 2,399 passed, 19 skipped, 0 failed.
 
-Open: export the live ledger, then deploy (both need the owner). There is still no audit rotation: the new bound fills in
+Deployed at 14:54 +08 after the encrypted export of all 100,000 live events was read back and matched the live tail. The
+service listened again 11 s after start, the eight requests were reconciled, the chain continued from event 100,000, and
+`mac_health` and `mac_terminal_exec` succeeded. A build older than `0759fc9` can no longer start on this ledger, because it
+now holds more than 100,000 events; roll back only to a build with the higher bound.
+
+Open: there is still no audit rotation or early warning: the new bound fills in
 about 25 days at the average rate so far, or 4 days at the 2026-12-23 rate. Each append sums the whole table (about 40 ms at 100,000 events, 60 ms at 200,000).
 
 ## Session slots held by hung requests: FIX CODED, NOT DEPLOYED — 2026-12-09
