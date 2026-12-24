@@ -414,6 +414,20 @@ Deploy or roll back source and native artifacts together through the existing
 acceptance workflow. Filesystem-fixture tests do not replace live image/Engine,
 readonly enforcement or registered-profile acceptance evidence.
 
+## A patch that is stopped half way
+
+`mac_apply_patch` changes all of its files or none. When authority ends, the
+request times out, the Job is cancelled or the Broker shuts down between two
+files, the worker restores the files it already changed and the client gets the
+original error. Restoring needs no fresh authority, only touches files that are
+still exactly as the patch wrote them, and has five seconds before the worker is
+terminated.
+
+`UNKNOWN_OUTCOME` means that this could not be completed. The message names the
+files that may still be changed, unless the worker itself was lost. Check those
+files before a retry. The Job is `unknown` after every failed patch, also when
+all files were restored. A crash of the whole Broker process is not covered.
+
 ## File permissions of the write tools
 
 `mac_write_file_atomic` and `mac_apply_patch` keep the read, write and execute

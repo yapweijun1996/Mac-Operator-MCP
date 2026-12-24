@@ -11,17 +11,26 @@ export type WorkerFactory<TCommand> = (command: TCommand) => Worker;
 export interface WorkerPreMutationGate {
   gate: SharedArrayBuffer;
   beforeMutation: () => void;
+  /**
+   * The worker undoes its own earlier mutations when the gate denies the next one. Once it has mutated something it is
+   * therefore stopped through the gate and gets a short time to finish, instead of being terminated half way.
+   */
+  undoesOnDenial?: boolean;
 }
+
+const DEFAULT_UNDO_GRACE_MS = 5_000;
 
 export class BoundedWorkerExecutor<TCommand, TResult> {
   private activeWorkers = 0;
-  private readonly workers = new Set<Worker>();
+  /** Each active worker with the action that stops it at shutdown. */
+  private readonly workers = new Map<Worker, () => Promise<void>>();
   private closing = false;
   private closePromise: Promise<void> | undefined;
 
   constructor(
     private readonly workerFactory: WorkerFactory<TCommand>,
-    private readonly maxConcurrent: number
+    private readonly maxConcurrent: number,
+    private readonly undoGraceMs = DEFAULT_UNDO_GRACE_MS
   ) {
     if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 64) {
       throw new Error("Worker concurrency limit must be between 1 and 64");
@@ -49,10 +58,12 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
       return Promise.reject(new BrokerError("EXECUTION_FAILED", "Worker could not be started"));
     }
     this.activeWorkers += 1;
-    this.workers.add(worker);
     return new Promise<TResult>((resolve, reject) => {
       let settled = false;
       let released = false;
+      let mutated = false;
+      let stopError: BrokerError | undefined;
+      let undoTimer: NodeJS.Timeout | undefined;
       const release = () => {
         if (!released) {
           released = true;
@@ -65,18 +76,31 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
         settled = true;
         clearTimeout(timeout);
         clearInterval(cancellationPoll);
+        clearTimeout(undoTimer);
         if (error) reject(error);
         else resolve(value as TResult);
       };
       const terminate = () => { void worker.terminate().catch(() => undefined); };
-      const timeout = setTimeout(() => {
-        finish(new BrokerError("TIMEOUT", "Worker execution exceeded its deadline", true));
-        terminate();
-      }, timeoutMs);
+      const mustUndo = () => mutated && preMutation?.undoesOnDenial === true;
+      const stop = (error: BrokerError) => {
+        if (settled || stopError !== undefined) return;
+        if (!mustUndo()) {
+          finish(error);
+          terminate();
+          return;
+        }
+        // Every later gate request is denied from here on, which makes the worker undo its changes and report.
+        stopError = error;
+        clearTimeout(timeout);
+        clearInterval(cancellationPoll);
+        undoTimer = setTimeout(() => {
+          finish(new BrokerError("UNKNOWN_OUTCOME", "Work was stopped before its changes could be undone; some target files may still be changed", true));
+          terminate();
+        }, this.undoGraceMs);
+      };
+      const timeout = setTimeout(() => stop(new BrokerError("TIMEOUT", "Worker execution exceeded its deadline", true)), timeoutMs);
       const cancellationPoll = setInterval(() => {
-        if (!this.cancelled(shouldCancel)) return;
-        finish(new BrokerError("CANCELLED", "Active work authority was revoked"));
-        terminate();
+        if (this.cancelled(shouldCancel)) stop(new BrokerError("CANCELLED", "Active work authority was revoked"));
       }, 25);
       timeout.unref();
       cancellationPoll.unref();
@@ -89,14 +113,17 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
             terminate();
             return;
           }
-          try {
-            preMutation.beforeMutation();
-            releasePreMutationAuthority(preMutation.gate, true);
-          } catch (error) {
-            releasePreMutationAuthority(preMutation.gate, false);
-            finish(error instanceof BrokerError ? error : new BrokerError("CANCELLED", "Pre-mutation authority was revoked"));
-            terminate();
+          if (stopError === undefined) {
+            try {
+              preMutation.beforeMutation();
+              mutated = true;
+              releasePreMutationAuthority(preMutation.gate, true);
+              return;
+            } catch (error) {
+              stop(error instanceof BrokerError ? error : new BrokerError("CANCELLED", "Pre-mutation authority was revoked"));
+            }
           }
+          releasePreMutationAuthority(preMutation.gate, false);
           return;
         }
         if (!isWorkerResult<TResult>(message)) {
@@ -105,15 +132,26 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
           return;
         }
         if (!message.ok) {
-          finish(new BrokerError(message.errorClass, message.message));
+          // After a stop, the reason for the stop matters more than the denial the worker saw, unless files are left changed.
+          finish(stopError !== undefined && message.errorClass !== "UNKNOWN_OUTCOME" ? stopError
+            : new BrokerError(message.errorClass, message.message));
           return;
         }
         finish(undefined, message.value);
       });
-      worker.once("error", () => finish(new BrokerError("EXECUTION_FAILED", "Worker execution failed")));
+      const lost = (message: string) => mustUndo()
+        ? new BrokerError("UNKNOWN_OUTCOME", "Worker ended while it was changing files; some target files may still be changed", true)
+        : new BrokerError("EXECUTION_FAILED", message);
+      const exited = new Promise<void>((resolveExit) => { worker.once("exit", () => resolveExit()); });
+      this.workers.set(worker, async () => {
+        if (mustUndo() && !settled) stop(new BrokerError("CANCELLED", "Worker executor is shutting down"));
+        else await worker.terminate();
+        await exited;
+      });
+      worker.once("error", () => finish(lost("Worker execution failed")));
       worker.once("exit", (code) => {
         release();
-        if (!settled) finish(new BrokerError("EXECUTION_FAILED", `Worker exited before returning a result (${code})`));
+        if (!settled) finish(lost(`Worker exited before returning a result (${code})`));
       });
     });
   }
@@ -124,16 +162,16 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
 
   /**
    * Stop accepting work and terminate every worker still owned by this
-   * executor. The promise resolves only after each Worker termination request
-   * settles; capacity is released from the Worker `exit` event, so callers can
-   * safely close persistence after this boundary.
+   * executor; one that must undo its changes first gets a bounded time. The
+   * promise resolves only after each Worker has exited; capacity is released
+   * from the Worker `exit` event, so callers can safely close persistence after
+   * this boundary.
    */
   close(): Promise<void> {
     if (this.closePromise !== undefined) return this.closePromise;
     this.closing = true;
-    const workers = [...this.workers];
-    this.closePromise = Promise.all(workers.map(async (worker) => {
-      try { await worker.terminate(); }
+    this.closePromise = Promise.all([...this.workers.values()].map(async (stopWorker) => {
+      try { await stopWorker(); }
       catch { /* the exit handler still owns capacity release */ }
     })).then(() => undefined);
     return this.closePromise;

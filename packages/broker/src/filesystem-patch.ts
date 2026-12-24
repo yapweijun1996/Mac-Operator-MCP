@@ -63,7 +63,9 @@ interface PreparedPatchFile {
  * Apply a deliberately narrow textual patch inside one Broker-authorized
  * project root. The function performs all reads and patch matching before the
  * first write, binds each write to the observed file identity, and rolls back
- * already-applied files when a later write fails.
+ * already-applied files when a later write fails or `beforeMutation` denies it.
+ * `beforeMutation` runs before each write and once more after the last one, so
+ * authority that ends during the final write also undoes the patch.
  */
 export function applyFilesystemPatch(
   inspector: FilesystemInspector,
@@ -134,8 +136,10 @@ export function applyFilesystemPatch(
   }
 
   const applied: Array<{ file: PreparedPatchFile; identity: { device: string; inode: string } }> = [];
+  let current: PreparedPatchFile | undefined;
   try {
     for (const file of changed) {
+      current = file;
       const write = inspector.writePlanned(
         file.plan,
         file.next,
@@ -147,9 +151,14 @@ export function applyFilesystemPatch(
         "permissions"
       );
       applied.push({ file, identity: { device: write.device, inode: write.inode } });
+      current = undefined;
     }
+    beforeMutation?.();
   } catch (error) {
-    rollbackApplied(inspector, applied, temporaryNameFactory, beforeMutation);
+    const leftChanged = rollbackApplied(inspector, applied, temporaryNameFactory);
+    // A write can fail after its rename. Its identity was never verified, so report that file instead of undoing it.
+    if (current !== undefined && holdsNewContent(inspector, current)) leftChanged.push(current.relativePath);
+    if (leftChanged.length > 0) throw new BrokerError("UNKNOWN_OUTCOME", leftChangedMessage(leftChanged), true);
     throw error instanceof BrokerError ? error : new BrokerError("UNKNOWN_OUTCOME", "Patch outcome could not be verified", true);
   }
 
@@ -302,19 +311,22 @@ function fileResult(path: string, content: Buffer): FilesystemPatchFileResult {
   return { path, sha256: sha256(content), sizeBytes: content.byteLength };
 }
 
+/**
+ * Undo in reverse order and return the files that could not be restored. This needs no fresh authority: it only puts
+ * back content this patch replaced, and only where the file is still exactly the one this patch wrote.
+ */
 function rollbackApplied(
   inspector: FilesystemInspector,
   applied: ReadonlyArray<{ file: PreparedPatchFile; identity: { device: string; inode: string } }>,
-  temporaryNameFactory: () => string,
-  beforeMutation?: () => void
-): void {
+  temporaryNameFactory: () => string
+): string[] {
+  const leftChanged: string[] = [];
   for (const { file, identity } of [...applied].reverse()) {
     try {
       if (file.originalDigest === null) {
         inspector.unlinkPlanned(
           file.plan,
-          { present: true, device: identity.device, inode: identity.inode },
-          beforeMutation
+          { present: true, device: identity.device, inode: identity.inode }
         );
       } else {
         inspector.writePlanned(
@@ -324,14 +336,35 @@ function rollbackApplied(
           false,
           temporaryNameFactory(),
           { present: true, device: identity.device, inode: identity.inode },
-          beforeMutation,
+          undefined,
           "permissions"
         );
       }
     } catch {
-      throw new BrokerError("UNKNOWN_OUTCOME", "Patch rollback could not be verified", true);
+      leftChanged.push(file.relativePath);
     }
   }
+  return leftChanged;
+}
+
+function holdsNewContent(inspector: FilesystemInspector, file: PreparedPatchFile): boolean {
+  try { return readPatchTarget(inspector, file.plan).digest === sha256(file.next); }
+  catch { return false; }
+}
+
+/** Worker error messages are limited to 512 characters. */
+function leftChangedMessage(paths: readonly string[]): string {
+  let shown = "";
+  let count = 0;
+  for (const path of paths) {
+    const next = `${shown}${count === 0 ? "" : ", "}${JSON.stringify(path)}`;
+    if (next.length > 380) break;
+    shown = next;
+    count += 1;
+  }
+  const rest = paths.length - count;
+  const names = count === 0 ? `${rest} files` : rest === 0 ? shown : `${shown} and ${rest} more`;
+  return `Patch rollback could not be verified; these files may still be changed: ${names}`;
 }
 
 function validatePatchPath(value: string): void {

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -149,6 +150,79 @@ test("filesystem worker denies a mutation at the pre-mutation authority gate", a
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+const PATCHED = ["a.txt", "new.txt", "b.txt", "c.txt"];
+const multiFilePatch = ["*** Begin Patch", "*** Update File: a.txt", "@@", "-old", "+new", "*** Add File: new.txt", "+new",
+  "*** Update File: b.txt", "@@", "-old", "+new", "*** Update File: c.txt", "@@", "-old", "+new", "*** End Patch", ""].join("\n");
+
+async function patchFixture() {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "mac-operator-fs-worker-patch-")));
+  for (const name of ["a.txt", "b.txt", "c.txt"]) await writeFile(join(directory, name), "old\n");
+  const plan = new FilesystemInspector([{ ...root("write-root", directory), write: true }]).planPath(directory, "write");
+  const contents = () => Promise.all(PATCHED.map(name => readFile(join(directory, name), "utf8").catch(() => null)));
+  return { directory, plan, contents, remove: () => rm(directory, { recursive: true, force: true }) };
+}
+
+const ORIGINAL = ["old\n", null, "old\n", "old\n"];
+
+for (const deniedCheck of [1, 2, 3, 4, 5]) {
+  test(`a patch that loses authority at check ${deniedCheck} of 5 changes no file`, async () => {
+    const f = await patchFixture();
+    const executor = new WorkerFilesystemExecutor(1);
+    try {
+      let checks = 0;
+      await assert.rejects(executor.applyPatch(f.plan, multiFilePatch, undefined, { timeoutMs: 10_000, shouldCancel: () => false,
+        beforeMutation: () => { checks += 1; if (checks === deniedCheck) throw new BrokerError("AUTH_INVALID", "Access token expired"); } }),
+      (error: unknown) => error instanceof BrokerError && error.errorClass === "AUTH_INVALID" && error.message === "Access token expired");
+      assert.equal(checks, deniedCheck, "the rollback asks for no further authority");
+      assert.deepEqual(await f.contents(), ORIGINAL);
+    } finally { await executor.close(); await f.remove(); }
+  });
+}
+
+test("a patch stopped by cancellation, its deadline or shutdown between two files changes no file", async () => {
+  for (const reason of ["cancel", "deadline", "shutdown"] as const) {
+    const f = await patchFixture();
+    const executor = new WorkerFilesystemExecutor(1);
+    let closing: Promise<void> | undefined;
+    try {
+      let checks = 0;
+      let cancelled = false;
+      await assert.rejects(executor.applyPatch(f.plan, multiFilePatch, undefined, { timeoutMs: reason === "deadline" ? 1_000 : 10_000,
+        shouldCancel: () => cancelled,
+        beforeMutation: () => {
+          checks += 1;
+          if (checks !== 3) return;
+          if (reason === "cancel") cancelled = true;
+          if (reason === "shutdown") closing = executor.close();
+          // Hold the third file at the gate until the stop has been requested.
+          else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, reason === "deadline" ? 1_100 : 60);
+        } }),
+      (error: unknown) => error instanceof BrokerError && error.errorClass === (reason === "deadline" ? "TIMEOUT" : "CANCELLED"), reason);
+      await closing;
+      if (reason === "shutdown") assert.equal(executor.activeCount(), 0);
+      assert.deepEqual(await f.contents(), ORIGINAL, reason);
+    } finally { await executor.close(); await f.remove(); }
+  }
+});
+
+test("a stopped patch names the files that could not be restored", async () => {
+  const f = await patchFixture();
+  const executor = new WorkerFilesystemExecutor(1);
+  try {
+    let checks = 0;
+    await assert.rejects(executor.applyPatch(f.plan, multiFilePatch, undefined, { timeoutMs: 10_000, shouldCancel: () => false,
+      beforeMutation: () => {
+        checks += 1;
+        if (checks !== 3) return;
+        writeFileSync(join(f.directory, "a.txt"), "someone else\n");
+        throw new BrokerError("AUTH_INVALID", "Access token expired");
+      } }),
+    (error: unknown) => error instanceof BrokerError && error.errorClass === "UNKNOWN_OUTCOME" &&
+      error.message.includes('"a.txt"') && !error.message.includes("new.txt"));
+    assert.deepEqual(await f.contents(), ["someone else\n", null, "old\n", "old\n"], "a foreign change is kept, the rest is restored");
+  } finally { await executor.close(); await f.remove(); }
 });
 
 function root(rootId: string, path: string) {

@@ -175,6 +175,29 @@ test("patch reports UNKNOWN_OUTCOME when rollback itself cannot be verified", as
   }
 });
 
+test("a patch reports a file whose write failed after it was already replaced", async () => {
+  const project = await mkdtemp(join(tmpdir(), "mac-operator-patch-late-failure-"));
+  try {
+    await writeFile(join(project, "first.txt"), "one\n", { mode: 0o600 });
+    await writeFile(join(project, "second.txt"), "two\n", { mode: 0o600 });
+    const native = loadNativePeerAdapter() as unknown as FilesystemNativeAdapter;
+    let writes = 0;
+    const inspector = new FilesystemInspector([writeRoot(project)], { ...native, writeFileAtomicWithinRoot: (...args) => {
+      const result = native.writeFileAtomicWithinRoot(...args);
+      writes += 1;
+      if (writes === 2) throw new Error("injected failure after the rename");
+      return result;
+    } });
+    const patch = ["*** Begin Patch", "*** Update File: first.txt", "@@", "-one", "+ONE", "*** Update File: second.txt", "@@", "-two", "+TWO", "*** End Patch", ""].join("\n");
+    assert.throws(() => applyFilesystemPatch(inspector, inspector.planPath(project, "write"), patch, undefined),
+      (error: unknown) => error instanceof BrokerError && error.errorClass === "UNKNOWN_OUTCOME" &&
+        error.message.includes('"second.txt"') && !error.message.includes("first.txt"));
+    assert.equal(await readFile(join(project, "first.txt"), "utf8"), "one\n");
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
 const mode = async (path: string): Promise<number> => (await stat(path)).mode & 0o7777;
 
 test("replacing a file keeps its permission bits and never adds access", { skip: process.platform !== "darwin" }, async () => {

@@ -284,7 +284,8 @@ export class WorkerFilesystemExecutor implements FilesystemExecutor {
     const command: FilesystemWorkerCommand = { operation: "patch", plan, patch, expectedBaseHash, preMutationGate: gate };
     const preMutation: WorkerPreMutationGate = {
       gate,
-      beforeMutation: () => control.beforeMutation?.()
+      beforeMutation: () => control.beforeMutation?.(),
+      undoesOnDenial: true
     };
     return this.executor.run(command, control.timeoutMs, control.shouldCancel, preMutation)
       .then(validateFilesystemWorkerResult)

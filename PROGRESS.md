@@ -30,7 +30,11 @@ every write needs an owner approval. The request records kept on this installati
 at once, input and output, stop, and a new session afterwards. The expired lease itself was only tested with a simulated
 clock. Full local suite: 2,447 passed, 19 skipped, 0 failed.
 
-Open, not started: a patch over several files can stop half applied; the limit on hung reads misses reads that are still waiting, and blocks the
+Fixed, not deployed: a patch over several files that is stopped (authority, timeout, cancellation, shutdown) now restores the
+files it already changed, or names the ones it could not restore. TypeScript only, no native rebuild.
+Full local suite: 2,456 passed, 19 skipped, 0 failed.
+
+Open, not started: the limit on hung reads misses reads that are still waiting, and blocks the
 tool until a restart once reached; one deleted worktree folder breaks the worktree list. The recovery of old jobs
 finished at the 16:22 start.
 

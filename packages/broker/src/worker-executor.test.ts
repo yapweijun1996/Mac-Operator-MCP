@@ -89,6 +89,24 @@ test("bounded worker executor closes active workers and rejects new work", async
   await executor.close();
 });
 
+test("bounded worker executor reports UNKNOWN_OUTCOME when a changing worker cannot undo its work", async () => {
+  for (const ending of ["hangs", "crashes"] as const) {
+    const gate = new SharedArrayBuffer(4);
+    const executor = new BoundedWorkerExecutor<Record<string, never>, string>(() => new Worker(`
+      const { parentPort, workerData } = require('node:worker_threads');
+      const state = new Int32Array(workerData);
+      parentPort.postMessage({ type: 'pre_mutation' });
+      Atomics.wait(state, 0, 0);
+      ${ending === "hangs" ? "setInterval(() => {}, 1000);" : "throw new Error('test-only worker crash');"}
+    `, { eval: true, env: {}, argv: [], execArgv: [], workerData: gate }), 1, 50);
+    let granted = false;
+    await assert.rejects(executor.run({}, 5_000, () => granted && ending === "hangs", { gate, beforeMutation: () => { granted = true; }, undoesOnDenial: true }),
+      (error: unknown) => hasErrorClass(error, "UNKNOWN_OUTCOME"), ending);
+    await executor.close();
+    assert.equal(executor.activeCount(), 0);
+  }
+});
+
 test("bounded worker executor releases cancelled capacity before accepting new work", async () => {
   const executor = slowExecutor(1);
   let cancelled = false;
