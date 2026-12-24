@@ -48,6 +48,7 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 ### 3.2 Do not do write work on every request
 - Risk: `store.prune()` runs a DELETE on every HTTP request, including anonymous ones. Fine at small scale, wasteful under flood.
 - Better: run it on a timer or on write. Status: **Open**.
+- Seen too: every audit append counted and summed the whole ledger to check its limits, about 30 ms at 100,000 events, several times per request. Better: keep running totals, restore them on rollback, and count again only when `PRAGMA data_version` shows that another connection wrote. Status: **Fixed**.
 
 ### 3.3 A check on one project must not decide whether the service starts
 - Seen: startup repeated the Git safety check of every project with a worktree or a registered command, so one ordinary line in one `.git/config` stopped health and terminal tools too.

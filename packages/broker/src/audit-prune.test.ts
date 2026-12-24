@@ -165,3 +165,50 @@ test("a pruned ledger can be exported, inspected, backed up and restored", async
   assert.deepEqual([backup.auditEventCount, backup.auditTailHash], [kept + 5, archive.auditTailHash]);
   assert.equal((await BrokerStore.restoreBackup(backup.path, join(directory, "restored.sqlite"), keySource)).auditEventCount, kept + 5);
 });
+
+test("appends keep the audit totals without counting the ledger again", async (t) => {
+  let fail = false;
+  const { open } = await fixture(t, { faultInjector: (point) => { if (fail && point === "admit_approved_job.after_job") throw new Error("injected"); } });
+  const store = open();
+  type Totals = { eventCount: number; byteCount: number };
+  const internal = store as unknown as { auditRetentionUsage(): Totals; countAuditEvents(): Totals };
+  const count = internal.countAuditEvents.bind(store);
+  let counts = 0;
+  internal.countAuditEvents = () => { counts += 1; return count(); };
+  const check = (expectedCounts: number, message: string): void => {
+    const { eventCount, byteCount } = internal.auditRetentionUsage();
+    assert.deepEqual({ eventCount, byteCount }, { ...count() }, message);
+    assert.equal(counts, expectedCounts, message);
+  };
+  append(store, 1, 20);
+  store.appendAudit({ requestId: "text", principalId: "principal-1", tool: "mac_health", eventType: "completion", decision: "allow", resultClass: "SUCCEEDED",
+    targetRef: "path:/审计/é", policyVersion: "policy-0.1", evidence: { text: "记录 \"é\" \n" }, timestampMs: 21 });
+  check(0, "appends use the running totals");
+  admitTask(store, "finished", true);
+  check(0, "a Request with several events");
+  fail = true;
+  const before = store.auditRows().length;
+  assert.throws(() => admitTask(store, "failed", false));
+  // Issuing the approval is one committed event; the events of the failed admission are rolled back.
+  assert.equal(store.auditRows().length, before + 1);
+  check(0, "a rolled back transaction");
+  fail = false;
+  store.pruneAudit({ retainEvents: 5 });
+  check(1, "a pruning counts once");
+  append(store, 21, 25);
+  check(1, "appends after a pruning");
+  store.auditCapacity();
+  check(2, "the hourly check counts again");
+});
+
+test("the audit limit includes events written by another connection", async (t) => {
+  const { open } = await fixture(t, { auditRetention: { maxEvents: 10, maxBytes: 1024 * 1024 } });
+  const store = open();
+  try {
+    append(store, 1, 4);
+    append(open(), 5, 8);
+    append(store, 9, 10);
+    assert.throws(() => append(store, 11, 11), /could not be persisted/u);
+    assert.equal(store.auditCapacity().eventCount, 10);
+  } finally { store.close(); }
+});

@@ -603,6 +603,8 @@ export class BrokerStore {
   private runtimeFenceAcquired = false;
   private pendingAuditAnchor: { sequence: number; eventHash: string } | undefined;
   private auditAnchorUnavailable = false;
+  /** Audit totals as of `dataVersion`; see `auditRetentionUsage`. Replaced, never changed in place. */
+  private auditTotals: { readonly eventCount: number; readonly byteCount: number; readonly dataVersion: number } | undefined;
 
   constructor(path: string, options: BrokerStoreOptions = {}) {
     this.faultInjector = options.faultInjector;
@@ -4547,6 +4549,7 @@ export class BrokerStore {
         throughTimestampMs = Math.max(throughTimestampMs, row.timestamp_ms, request?.received_at_ms ?? 0);
         if (remove.run(row.sequence).changes !== 1) throw new BrokerError("CONFLICT", "Audit event changed during pruning", true);
       }
+      this.auditTotals = undefined;
       const deletedCount = rows.length - kept.length;
       const checkpoint: AuditCheckpoint = {
         throughSequence: through.sequence,
@@ -4834,6 +4837,7 @@ export class BrokerStore {
       INSERT INTO audit_events(request_id, principal_id, tool, event_type, decision, result_class, target_ref, policy_version, evidence_json, timestamp_ms, previous_hash, event_hash)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(event.requestId, event.principalId, event.tool, event.eventType, event.decision, event.resultClass, event.targetRef, event.policyVersion, evidenceJson, event.timestampMs, previousHash, eventHash);
+    this.auditTotals = { ...usage, eventCount: usage.eventCount + 1, byteCount: usage.byteCount + eventBytes };
     const row = this.database.prepare("SELECT sequence FROM audit_events WHERE event_hash = ?").get(eventHash) as { sequence: number } | undefined;
     if (this.auditAnchor !== undefined) {
       if (row === undefined || !Number.isSafeInteger(row.sequence) || row.sequence < 1) {
@@ -4849,6 +4853,7 @@ export class BrokerStore {
       throw new BrokerError("AUDIT_UNAVAILABLE", "Audit anchor publication is unavailable; Broker restart is required");
     }
     this.pendingAuditAnchor = undefined;
+    const auditTotals = this.auditTotals;
     this.database.exec("BEGIN IMMEDIATE");
     let committed = false;
     try {
@@ -4861,7 +4866,10 @@ export class BrokerStore {
       this.publishPendingAuditAnchor(pendingAnchor);
       return result;
     } catch (error) {
-      if (!committed) this.database.exec("ROLLBACK");
+      if (!committed) {
+        this.auditTotals = auditTotals;
+        this.database.exec("ROLLBACK");
+      }
       this.pendingAuditAnchor = undefined;
       throw error;
     }
@@ -4899,12 +4907,28 @@ export class BrokerStore {
     }
   }
 
-  /** Current audit usage with its bounds, so the host can warn before appends are refused. Scans the ledger once. */
+  /** Current audit usage with its bounds, so the host can warn before appends are refused. Always recounts the ledger. */
   auditCapacity(): { eventCount: number; byteCount: number } & AuditRetentionPolicy {
-    return { ...this.auditRetentionUsage(), ...this.auditRetention };
+    this.auditTotals = undefined;
+    const { eventCount, byteCount } = this.auditRetentionUsage();
+    return { eventCount, byteCount, ...this.auditRetention };
   }
 
-  private auditRetentionUsage(): { eventCount: number; byteCount: number } {
+  /**
+   * Counting the ledger takes tens of milliseconds and blocks the Broker, so appends keep running totals. SQLite changes
+   * `data_version` when another connection commits, and only then does an append count the ledger again.
+   */
+  private auditRetentionUsage(): NonNullable<BrokerStore["auditTotals"]> {
+    const version = this.database.prepare("PRAGMA data_version").get() as { data_version?: unknown } | undefined;
+    const dataVersion = version?.data_version;
+    if (!Number.isSafeInteger(dataVersion)) {
+      throw new BrokerError("AUDIT_UNAVAILABLE", "Persisted audit retention usage is malformed");
+    }
+    if (this.auditTotals?.dataVersion !== dataVersion) this.auditTotals = { ...this.countAuditEvents(), dataVersion: dataVersion as number };
+    return this.auditTotals as NonNullable<BrokerStore["auditTotals"]>;
+  }
+
+  private countAuditEvents(): { eventCount: number; byteCount: number } {
     const row = this.database.prepare(`
       SELECT COUNT(*) AS event_count,
         COALESCE(SUM(
