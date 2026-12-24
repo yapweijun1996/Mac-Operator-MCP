@@ -25,8 +25,11 @@ Rollback: `0eb2945` changes no stored data. The first automatic pruning ran at t
 addon. The deployed build kept mode 755 on a scratch repository. The two live tools were not exercised end to end, because
 every write needs an owner approval. The request records kept on this installation show no successful write by either tool.
 
-Open, not started: a patch over several files can stop half applied; terminal
-sessions whose final save fails keep their slots; the limit on hung reads misses reads that are still waiting, and blocks the
+Fixed, not deployed: a terminal session that ends after its Job lease expired (sleep, long stall) is now saved as `unknown`
+and frees its slot; before, two of them blocked `mac_terminal_session` until a restart. TypeScript only, no native rebuild.
+Full local suite: 2,447 passed, 19 skipped, 0 failed.
+
+Open, not started: a patch over several files can stop half applied; the limit on hung reads misses reads that are still waiting, and blocks the
 tool until a restart once reached; one deleted worktree folder breaks the worktree list. The recovery of old jobs
 finished at the 16:22 start.
 

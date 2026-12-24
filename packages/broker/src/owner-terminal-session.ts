@@ -236,15 +236,11 @@ export class OwnerTerminalSessionManager {
     const cwd = await realpath(request.cwd).catch(() => { throw new BrokerError("TARGET_NOT_FOUND", "Terminal cwd does not exist"); });
     if (!(await lstat(cwd)).isDirectory()) throw new BrokerError("PRECONDITION_FAILED", "Terminal cwd must be a directory");
     if (request.shouldCancel()) throw new BrokerError("CANCELLED", "Terminal authority was revoked before execution");
-    if ([...this.sessions.values()].filter(session => session.result === undefined).length >= this.maxSessions) {
-      throw new BrokerError("CONFLICT", "Terminal session capacity is exhausted", true);
-    }
+    this.assertCapacity();
     const home = await realpath(homedir());
     // Recheck after path resolution so concurrent starts/shutdown cannot outrun admission.
     if (this.closing) throw new BrokerError("CANCELLED", "Terminal session manager is closed");
-    if ([...this.sessions.values()].filter(session => session.result === undefined).length >= this.maxSessions) {
-      throw new BrokerError("CONFLICT", "Terminal session capacity is exhausted", true);
-    }
+    this.assertCapacity();
     const session: Session = { id: `tsess_${randomBytes(12).toString("hex")}`, ownerId, tag: request.tag ?? "", chunks: [], redactor: new TerminalOutputRedactor(), baseOffset: 0, endOffset: 0,
       lastActivityMs: this.now(), idleTimeoutMs: request.idleTimeoutMs, stopRequested: false, inputEnded: false };
     this.sessions.set(session.id, session);
@@ -289,6 +285,8 @@ export class OwnerTerminalSessionManager {
       markFailed(brokerError);
     }).catch(error => {
       session.finalizationError = error instanceof BrokerError ? error : new BrokerError("AUDIT_UNAVAILABLE", "Terminal session final state could not be persisted", true);
+      // Every later call returns this error, so the retained output can never be read.
+      session.chunks = [];
       markFailed(session.finalizationError);
     });
     this.completions.add(completion);
@@ -377,6 +375,12 @@ export class OwnerTerminalSessionManager {
     if (failure) throw failure;
     for (const session of this.sessions.values()) if (session.retainTimer) clearTimeout(session.retainTimer);
     this.sessions.clear();
+  }
+
+  /** A session whose final commit failed has ended too: it stays inspectable but must not hold a slot. */
+  private assertCapacity(): void {
+    const active = [...this.sessions.values()].filter(session => session.result === undefined && session.finalizationError === undefined);
+    if (active.length >= this.maxSessions) throw new BrokerError("CONFLICT", "Terminal session capacity is exhausted", true);
   }
 
   private owned(ownerId: string, sessionId: string): Session {

@@ -85,6 +85,25 @@ test("session persistence failure is local, structured and prevents eviction", {
   } finally { await assert.rejects(manager.close(), /Final Job commit failed/u); }
 });
 
+test("a session whose final commit failed does not keep its slot", { skip: !supported }, async () => {
+  const runs: ReturnType<typeof controlledSupervisor>[] = [];
+  const manager = new OwnerTerminalSessionManager({ enabled: true, maxSessions: 1, supervisor: {
+    run(value: ProcessExecutionRequest) { const controlled = controlledSupervisor(); runs.push(controlled);
+      const running = controlled.supervisor.run(value); controlled.ready(); return running; },
+    async close() { for (const run of runs) await run.supervisor.close(); }
+  } });
+  try {
+    const { sessionId } = await manager.start("owner", { ...base, cwd: "/tmp", onFinished: () => { throw new BrokerError("AUDIT_UNAVAILABLE", "Final Job commit failed", true); } });
+    await assert.rejects(manager.start("owner", { ...base, cwd: "/tmp" }), /capacity is exhausted/u);
+    runs[0]!.finish();
+    await delay(50);
+    const next = await manager.start("owner", { ...base, cwd: "/tmp" });
+    assert.equal(manager.describe("owner", next.sessionId).finished, false);
+    assert.throws(() => manager.read("owner", sessionId, 0), /Final Job commit failed/u);
+    await assert.rejects(manager.start("owner", { ...base, cwd: "/tmp" }), /capacity is exhausted/u);
+  } finally { await assert.rejects(manager.close(), /Final Job commit failed/u); }
+});
+
 test("supervisor startup rejection and exit-before-ready settle without deleting an uncommitted session", { skip: !supported }, async () => {
   for (const kind of ["reject", "exit"] as const) {
     const controlled = controlledSupervisor();

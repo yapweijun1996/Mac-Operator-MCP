@@ -62,6 +62,20 @@ export async function startOwnerTerminalSession(options: {
   let settle!: (error?: BrokerError) => void;
   const finished = new Promise<void>((resolve, reject) => { settle = error => error ? reject(error) : resolve(); });
   finished.catch(() => undefined);
+  /**
+   * The store rejects a precise outcome after the lease expired, for example when the Mac slept. UNKNOWN is the one
+   * outcome it still accepts from this lease; it keeps the process ownership, so restart recovery can check it.
+   */
+  const recordUnknown = (result: ProcessExecutionResult): ProcessExecutionResult | undefined => {
+    try {
+      const current = store.ownedJob(job.jobId, principalId);
+      if (current?.state !== "running") return undefined;
+      job = store.finishJob(job.jobId, principalId, current.revision, { state: "unknown", resultClass: "unknown", finishedAtMs: now(),
+        stderr: result.terminationObserved ? "PTY_OUTCOME_UNRECORDED: the session ended, but its outcome could not be recorded"
+          : "PTY_TERMINATION_UNOBSERVED: process-tree cleanup could not be verified" }, lease, now());
+      return { ...result, state: "unknown", resultClass: "UNKNOWN_OUTCOME", exitCode: null };
+    } catch { return undefined; }
+  };
   const onFinished = (result: ProcessExecutionResult): ProcessExecutionResult => {
     try {
       let current = store.ownedJob(job.jobId, principalId);
@@ -88,6 +102,11 @@ export async function startOwnerTerminalSession(options: {
       else settle();
       return cancelled ? { ...result, state: "cancelled", resultClass: "CANCELLED" } : result;
     } catch (error) {
+      const unknown = recordUnknown(result);
+      if (unknown) {
+        settle(new BrokerError("UNKNOWN_OUTCOME", `Terminal session outcome is uncertain; inspect ${job.jobId}`));
+        return unknown;
+      }
       const failure = error instanceof BrokerError ? error : new BrokerError("AUDIT_UNAVAILABLE", `Terminal session outcome could not be recorded; inspect ${job.jobId}`, true);
       settle(failure);
       // The manager must retain the session and refuse to publish finished

@@ -77,7 +77,7 @@ finally:
     child.wait()
 `;
 
-async function fixture(retentionMs = 5_000, supervisor?: Pick<ProcessSupervisor, "run" | "close">) {
+async function fixture(retentionMs = 5_000, supervisor?: Pick<ProcessSupervisor, "run" | "close">, clock = () => Date.now()) {
   const root = await realpath(await mkdtemp("/tmp/owner-session-reliability-"));
   const tuiPath = join(root, "raw-tui.py");
   await writeFile(tuiPath, rawTui);
@@ -92,12 +92,12 @@ async function fixture(retentionMs = 5_000, supervisor?: Pick<ProcessSupervisor,
       .set("mac_terminal_exec", { ...base.tools.get("mac_terminal_exec")!, enabled: true }),
     targetRules: [...base.targetRules, { ruleId: "owner-terminal-reliability", effect: "allow" as const, principalId,
       scope: "mac.terminal.exec" as const, target: { kind: "host" as const, reference: "owner-terminal" } }] };
-  const broker = new Broker({ store, policy, ownerTerminalSessions: manager,
+  const broker = new Broker({ store, policy, now: clock, ownerTerminalSessions: manager,
     ownerTerminalExecutor: new PersonalOwnerTerminalExecutor({ enabled: true }),
     edgeAuthenticationKeys: new EdgeKeyring([{ edgeId: "edge-1", keyId: "edge-key-1", key,
       notBeforeMs: Date.now() - 60_000, expiresAtMs: Date.now() + 900_000 }]),
     authorizeOwnerTerminal: async operation => {
-      const now = Date.now();
+      const now = clock();
       store.issueApproval({ approvalId: `approval:${operation.requestId}`, approverPrincipalId: "owner-delegate",
         requestingPrincipalId: operation.principalId, tool: operation.tool, contractVersion: operation.contractVersion,
         targetKind: operation.targetKind, targetRef: operation.targetRef, payloadDigest: operation.payloadDigest,
@@ -107,7 +107,7 @@ async function fixture(retentionMs = 5_000, supervisor?: Pick<ProcessSupervisor,
     } });
   let sequence = 0;
   const call = (tool: string, args: Record<string, unknown>) => {
-    const now = Date.now(); sequence += 1;
+    const now = clock(); sequence += 1;
     const request: UnsignedBrokerRequest = { protocolVersion: "0.1", requestId: `reliability-${sequence}`, contractVersion: "0.1",
       tool, arguments: args, principal: { principalId, sessionId: "reliability-session", issuer: "test-issuer",
         audience: "mac-operator-broker", scopes: ["mac.terminal.exec", "mac.control.read", "mac.job.read"],
@@ -179,7 +179,9 @@ async function fixture(retentionMs = 5_000, supervisor?: Pick<ProcessSupervisor,
     }, retentionMs + 5_000);
   };
   return { root, store, broker, manager, io, call, start, terminalJob, collector, launchTui, independentCalls, expired,
-    async close() { await broker.close(); store.close(); key.fill(0); await rm(root, { recursive: true, force: true }); } };
+    async close(reopenCheck?: (reopened: BrokerStore) => void) { await broker.close(); store.close(); key.fill(0);
+      if (reopenCheck) { const reopened = new BrokerStore(join(root, "broker.sqlite"), { runtimeFence: true }); try { reopenCheck(reopened); } finally { reopened.close(); } }
+      await rm(root, { recursive: true, force: true }); } };
 }
 
 test("PTY reliability: shell input waits, raw alternate-screen TUI and independent Broker calls", { skip: !supported, timeout: 120_000 }, async () => {
@@ -299,6 +301,43 @@ test("PTY reliability: durable cancellation wins the process-exit finalization r
     const stop = data(await f.io({ action: "stop", session_id: running.sessionId }));
     assert.equal(stop.finished, true); assert.equal(stop.state, "cancelled");
   } finally { await f.close(); }
+});
+
+test("PTY reliability: sessions that end after their lease expired are recorded unknown and free both slots", { skip: !supported, timeout: 30_000 }, async () => {
+  let skewMs = 0;
+  const finish: ((result: ProcessExecutionResult) => void)[] = [];
+  const exited: ProcessExecutionResult = { state: "completed", resultClass: "SUCCEEDED", processId: 12345, processGroupId: 12345,
+    exitCode: 0, signal: null, stdout: "", stderr: "", truncated: false, durationMs: 1, terminationObserved: true };
+  const stopped: ProcessExecutionResult = { ...exited, state: "cancelled", resultClass: "CANCELLED", exitCode: null };
+  const f = await fixture(5_000, {
+    async run(request) {
+      await request.onStarted?.({ identity: { pid: 12345 + finish.length, processGroupId: 12345 + finish.length, startTimeMicros: 1 }, descendants: [] });
+      const exit = new Promise<ProcessExecutionResult>(resolve => { finish.push(resolve); });
+      request.onStdinReady?.({ write: () => true, end: () => undefined });
+      return exit;
+    },
+    async close() { for (const resolve of finish) resolve(stopped); }
+  }, () => Date.now() + skewMs);
+  let reopenCheck: ((reopened: BrokerStore) => void) | undefined;
+  try {
+    const sessions = [await f.start("lease-exit"), await f.start("lease-cancel")];
+    assert.equal((await f.io({ action: "start", cwd: f.root, idempotency_key: "third" })).result_class, "CONFLICT");
+    skewMs = 45_000; // The Mac slept, so neither 30 s Job lease was renewed.
+    finish[0]!(exited);
+    finish[1]!(stopped);
+    for (const { sessionId, jobId } of sessions) {
+      await until(() => f.store.ownedJob(jobId, principalId)!.state !== "running", 5_000);
+      const job = f.store.ownedJob(jobId, principalId)!;
+      assert.equal(job.state, "unknown");
+      assert.match(job.stderr, /PTY_OUTCOME_UNRECORDED/u);
+      assert.ok(job.processMetadata, "ownership stays for restart recovery");
+      const read = data(await f.io({ action: "read", session_id: sessionId, cursor: 0 }));
+      assert.equal(read.finished, true); assert.equal(read.state, "unknown"); assert.equal(read.exit_code, null);
+    }
+    await f.start("after-lease-loss");
+    // Startup validates every Job row, so the recorded outcomes must survive a reopen.
+    reopenCheck = reopened => { for (const { jobId } of sessions) assert.equal(reopened.ownedJob(jobId, principalId)!.state, "unknown"); };
+  } finally { await f.close(reopenCheck); }
 });
 
 test("PTY reliability: Broker shutdown commits an active raw-TUI job before returning", { skip: !supported, timeout: 60_000 }, async () => {
