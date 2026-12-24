@@ -4,6 +4,7 @@ import { chmod, link, lstat, open, readdir, rename, statfs, unlink } from "node:
 import { backup, DatabaseSync } from "node:sqlite";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { BrokerError, canonicalJson, decodeUtf8Strict, parseJsonStrict, parseJsonUtf8Strict, sha256 } from "@mac-operator/contracts";
+import { AUDIT_CHAIN_START, verifyAuditChain } from "./audit-chain.js";
 
 const BACKUP_NAME_PATTERN = /^broker-backup-(\d{1,16})-([a-f0-9]{24})\.sqlite\.enc$/u;
 const LEGACY_PLAINTEXT_BACKUP_NAME_PATTERN = /^broker-backup-(\d{1,16})-([a-f0-9]{24})\.sqlite$/u;
@@ -760,39 +761,18 @@ async function inspectSnapshot(path: string): Promise<BrokerBackupSnapshotSummar
     const check = database.prepare("PRAGMA quick_check").get() as { quick_check?: unknown } | undefined;
     if (check?.quick_check !== "ok") throw new BrokerError("AUDIT_UNAVAILABLE", "Broker persistence snapshot failed SQLite integrity check");
     const rows = database.prepare(`
-      SELECT request_id, principal_id, tool, event_type, decision, result_class,
+      SELECT sequence, request_id, principal_id, tool, event_type, decision, result_class,
         target_ref, policy_version, evidence_json, timestamp_ms, previous_hash, event_hash
       FROM audit_events ORDER BY sequence
     `).all() as Array<Record<string, unknown>>;
-    let previousHash = "0".repeat(64);
-    for (const row of rows) {
-      if (row.previous_hash !== previousHash || typeof row.evidence_json !== "string") {
-        throw new BrokerError("AUDIT_UNAVAILABLE", "Broker persistence snapshot failed audit integrity verification");
-      }
-      let evidence: unknown;
-      try { evidence = parseJsonStrict(row.evidence_json); }
-      catch { throw new BrokerError("AUDIT_UNAVAILABLE", "Broker persistence snapshot contains malformed audit evidence"); }
-      const expected = sha256(canonicalJson({
-        requestId: row.request_id,
-        principalId: row.principal_id,
-        tool: row.tool,
-        eventType: row.event_type,
-        decision: row.decision,
-        resultClass: row.result_class,
-        targetRef: row.target_ref,
-        policyVersion: row.policy_version,
-        evidence,
-        timestampMs: row.timestamp_ms,
-        previousHash
-      }));
-      if (row.event_hash !== expected) throw new BrokerError("AUDIT_UNAVAILABLE", "Broker persistence snapshot failed audit hash verification");
-      previousHash = expected;
-    }
+    verifyAuditChain(rows, () => {
+      throw new BrokerError("AUDIT_UNAVAILABLE", "Broker persistence snapshot failed audit integrity verification");
+    });
     summary = {
       bytes: stat.size,
       sha256: await hashFile(path),
       auditEventCount: rows.length,
-      auditTailHash: previousHash
+      auditTailHash: String(rows.at(-1)?.event_hash ?? AUDIT_CHAIN_START)
     };
   } finally {
     database.close();

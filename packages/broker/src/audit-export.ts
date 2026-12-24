@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { BrokerError, canonicalJson, decodeUtf8Strict, parseJsonStrict, sha256 } from "@mac-operator/contracts";
 import { ARCHIVE_CAPACITY_HEADROOM_BYTES, assertArchiveCapacity, type ArchiveCapacityProbe } from "./archive-capacity.js";
 import { validateProtectedDirectory, type BrokerBackupKeySource } from "./persistence-backup.js";
+import { verifyAuditChain, type AuditChainRow } from "./audit-chain.js";
 import { isPlainDataRecord } from "./plain-record.js";
 
 const AUDIT_EXPORT_MAGIC = Buffer.from("MOPSAUD1", "ascii");
@@ -192,8 +193,6 @@ function normalizeAuditEvents(rows: readonly Record<string, unknown>[]): AuditAr
     throw new BrokerError("AUDIT_UNAVAILABLE", "Audit export event count is outside the supported range");
   }
   const events: AuditArchiveEvent[] = [];
-  let previousSequence = 0;
-  let previousHash = "0".repeat(64);
   for (const row of rows) {
     if (!isPlainDataRecord(row) || !hasExactKeys(row, [
       "sequence", "request_id", "principal_id", "tool", "event_type", "decision",
@@ -204,31 +203,25 @@ function normalizeAuditEvents(rows: readonly Record<string, unknown>[]): AuditAr
     }
     const event = row as unknown as AuditArchiveEvent;
     validateAuditArchiveEvent(event);
-    if (event.sequence !== previousSequence + 1 || event.previous_hash !== previousHash) {
-      throw new BrokerError("AUDIT_UNAVAILABLE", "Audit export sequence or chain link is invalid");
-    }
-    const evidence = parseEvidence(event.evidence_json);
-    const expectedHash = sha256(canonicalJson({
-      requestId: event.request_id,
-      principalId: event.principal_id,
-      tool: event.tool,
-      eventType: event.event_type,
-      decision: event.decision,
-      resultClass: event.result_class,
-      targetRef: event.target_ref,
-      policyVersion: event.policy_version,
-      evidence,
-      timestampMs: event.timestamp_ms,
-      previousHash
-    }));
-    if (event.event_hash !== expectedHash) {
-      throw new BrokerError("AUDIT_UNAVAILABLE", "Audit export event hash is invalid");
-    }
+    if (event.sequence <= (events.at(-1)?.sequence ?? 0)) failExportLink();
     events.push({ ...event });
+  }
+  const checkpoint = verifyAuditChain(events as unknown as AuditChainRow[], (reason) => {
+    if (reason === "link") failExportLink();
+    throw new BrokerError("AUDIT_UNAVAILABLE", "Audit export event hash is invalid");
+  });
+  // Sequences have no gap, except among the older events that a pruning kept.
+  let previousSequence = checkpoint?.throughSequence ?? 0;
+  for (const event of events) {
+    if (event.sequence <= (checkpoint?.throughSequence ?? 0)) continue;
+    if (event.sequence !== previousSequence + 1) failExportLink();
     previousSequence = event.sequence;
-    previousHash = event.event_hash;
   }
   return events;
+}
+
+function failExportLink(): never {
+  throw new BrokerError("AUDIT_UNAVAILABLE", "Audit export sequence or chain link is invalid");
 }
 
 function validatePayload(value: unknown): AuditArchivePayload {

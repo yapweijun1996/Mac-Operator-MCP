@@ -55,7 +55,8 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 
 ### 3.4 A hard storage limit needs a warning before it is reached
 - Seen: the audit ledger refused every request at its limit, and nothing had reported that it was filling up.
-- Better: warn from 80% in the log and to the owner, and repeat it more often near the limit. Status: **Partly fixed**. The warning exists (`AUDIT_LEDGER_NEARLY_FULL`); audit rotation is still **Open**.
+- Better: warn from 80% in the log and to the owner, and repeat it more often near the limit. Status: **Fixed**. The warning exists (`AUDIT_LEDGER_NEARLY_FULL`), and the personal service deletes events older than the newest 100,000 (`AUDIT_LEDGER_PRUNED`).
+- Before deleting from a ledger, list everything that reads old rows. Here startup checks, restart recovery and project pins did; deleting by age alone would have stopped the service from starting.
 
 ## 4. Operating a real machine through MCP
 

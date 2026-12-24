@@ -80,3 +80,14 @@ test("apply is refused while a live service holds the instance lock", async t =>
   await lock.close();
   assert.match((await applyUnderServiceLock(data)).join("\n"), /APPLIED: anchor now at 3/u);
 });
+
+test("an anchor one event behind is repaired when that event is a pruning", t => {
+  const { data, open } = fixture(t, 10, 10);
+  const saved = readFileSync(join(data, "audit.anchor"));
+  const store = open();
+  assert.equal(store.pruneAudit({ retainEvents: 3 }).deletedCount, 8);
+  store.close();
+  writeFileSync(join(data, "audit.anchor"), saved, { mode: 0o600 });
+  assert.match(repair(data, { apply: true }), /APPLIED: anchor now at 11/u);
+  open().close();
+});

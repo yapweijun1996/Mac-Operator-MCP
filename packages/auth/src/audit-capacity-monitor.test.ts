@@ -82,3 +82,17 @@ test("audit monitor warns on a real ledger before its first refused append", asy
     assert.deepEqual({ ...store.auditCapacity(), byteCount: 0 }, { eventCount: 10, byteCount: 0, maxEvents: 10, maxBytes: 1024 * 1024 });
   } finally { store.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test("audit monitor prunes before it reads the use, and a failed pruning still warns", async () => {
+  const lines: string[] = [], warnings: string[] = [], notices: string[] = [];
+  let events = 100, broken = false;
+  const monitor = createAuditCapacityMonitor({ log: line => lines.push(line), warn: line => warnings.push(line), notify: usage => { notices.push(usage); },
+    prune: () => { if (broken) throw new Error("private detail"); if (events <= 50) return undefined; const deletedCount = events - 50; events = 50; return { deletedCount, keptCount: 2 }; },
+    read: () => ({ eventCount: events, byteCount: 0, maxEvents: 100, maxBytes: 10 }) });
+  await monitor.check(); await monitor.check();
+  assert.deepEqual([lines, warnings], [["AUDIT_LEDGER_PRUNED: deleted 50 old events, kept 2 old events of unfinished work"], []]);
+  events = 90; broken = true;
+  await monitor.check();
+  assert.equal(warnings[0], "AUDIT_LEDGER_PRUNE_FAILED: old audit events were not deleted");
+  assert.deepEqual(notices, ["90% full (90 of 100 events)"]);
+});

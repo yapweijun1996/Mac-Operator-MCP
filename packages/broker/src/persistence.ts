@@ -5,6 +5,7 @@ import { BrokerError, CAPABILITY_FAMILIES, canonicalJson, parseJsonStrict, sha25
 import { assertContentDoesNotContainSecrets, redactLogText } from "./secret-policy.js";
 import { isPlainDataRecord } from "./plain-record.js";
 import { AuditAnchorManager, type AuditAnchorOptions } from "./audit-anchor.js";
+import { AUDIT_PRUNE_RESULT, AUDIT_PRUNE_TOOL, auditCheckpointOf, auditKeptDigest, verifyAuditChain, verifyAuditRows, type AuditChainRow, type AuditCheckpoint } from "./audit-chain.js";
 import {
   createBrokerBackup,
   pruneBrokerBackups,
@@ -521,8 +522,9 @@ export interface BrokerStoreOptions {
    */
   auditAnchor?: AuditAnchorOptions;
   /**
-   * Append-only audit retention guard. Reaching either bound rejects the
-   * next transaction; rows are never silently deleted or compacted.
+   * Audit retention guard. Reaching either bound rejects the next
+   * transaction. The store deletes audit rows only when its host calls
+   * `pruneAudit`, and every pruning is itself an audit event.
    */
   auditRetention?: AuditRetentionPolicy;
 }
@@ -542,6 +544,20 @@ export interface LedgerRotationResult {
   rotatedJobCount: number;
   requestTombstoneCount: number;
   jobTombstoneCount: number;
+}
+
+export interface AuditPruneOptions {
+  /** Newest events that are always retained. */
+  retainEvents: number;
+  /** Do nothing until at least this many older events are due; each pruning adds one event. */
+  minEvents?: number;
+  nowMs?: number;
+}
+
+export interface AuditPruneResult {
+  deletedCount: number;
+  /** Older events left in place for unfinished work. */
+  keptCount: number;
 }
 
 export interface AuditRetentionPolicy {
@@ -571,6 +587,8 @@ function assertProjectJobQuery(project: string): void {
   }
 }
 const MAX_AUDIT_RETENTION_EVENTS = 1_000_000;
+/** One pruning is synchronous, so it advances over at most this many events. */
+const AUDIT_PRUNE_BATCH_EVENTS = 10_000;
 const MAX_AUDIT_RETENTION_BYTES = 1024 * 1024 * 1024;
 
 export class BrokerStore {
@@ -1188,8 +1206,12 @@ export class BrokerStore {
       const rows = this.database.prepare(
         "SELECT * FROM requests ORDER BY received_at_ms, request_id"
       ).all() as unknown as RequestRow[];
+      const checkpoint = this.auditCheckpoint();
       for (const row of rows) {
         const request = mapRequest(row);
+        // Pruning removes the audit events of old finished Requests, so only those may lack them.
+        const auditPruned = checkpoint !== undefined && isPrunableRequestState(request.state) &&
+          request.receivedAtMs <= checkpoint.throughTimestampMs;
         // Terminal readback may canonicalize a target; approvals and Jobs stay
         // bound to the target recorded by the admitted intent.
         let admittedTargetRef = request.targetRef;
@@ -1217,18 +1239,20 @@ export class BrokerStore {
             throw new BrokerError("AUDIT_UNAVAILABLE", "Stored Request Approval intent is malformed");
           }
           const intent = intentRows[0];
+          const intentMatches = intentRows.length === 0 ? auditPruned :
+            intentRows.length === 1 && intent?.principal_id === request.principalId &&
+            intent.tool === request.tool && intent.policy_version === request.policyVersion &&
+            approval.targetRef === intent.target_ref && isPlainDataRecord(intentEvidence) &&
+            intentEvidence.approvalId === request.approvalId;
           if (approval.requestingPrincipalId !== request.principalId ||
               approval.tool !== request.tool ||
               approval.policyVersion !== request.policyVersion ||
-              intentRows.length !== 1 || intent?.principal_id !== request.principalId ||
-              intent.tool !== request.tool || intent.policy_version !== request.policyVersion ||
-              approval.targetRef !== intent.target_ref || !isPlainDataRecord(intentEvidence) ||
-              intentEvidence.approvalId !== request.approvalId ||
+              !intentMatches ||
               approval.usedCount !== 1 ||
               approval.lastRequestId !== request.requestId) {
             throw new BrokerError("AUDIT_UNAVAILABLE", "Stored Request Approval linkage is inconsistent");
           }
-          admittedTargetRef = intent.target_ref as string;
+          admittedTargetRef = approval.targetRef;
         }
         if (request.jobId !== null) {
           const jobRow = this.database.prepare("SELECT * FROM jobs WHERE job_id = ?")
@@ -1253,7 +1277,8 @@ export class BrokerStore {
               WHERE request_id = ? AND event_type = 'completion' ORDER BY sequence DESC LIMIT 1
             `).get(request.requestId) as { result_class?: unknown; evidence_json?: unknown } | undefined;
             const reuseEvidence = completion === undefined ? undefined : parseJsonStrict(String(completion.evidence_json));
-            if (completion?.result_class !== "IDEMPOTENT_REUSE" || !isPlainDataRecord(reuseEvidence) ||
+            if (completion === undefined ? !auditPruned :
+                completion.result_class !== "IDEMPOTENT_REUSE" || !isPlainDataRecord(reuseEvidence) ||
                 reuseEvidence.reused !== true || reuseEvidence.jobId !== job.jobId) {
               throw new BrokerError("AUDIT_UNAVAILABLE", "Stored task reuse does not have matching audit evidence");
             }
@@ -4466,36 +4491,104 @@ export class BrokerStore {
   }
 
   verifyAuditIntegrity(): void {
-    const rows = this.auditRows();
-    let previousHash = "0".repeat(64);
-    for (const row of rows) {
-      if (row.previous_hash !== previousHash || typeof row.evidence_json !== "string") {
-        throw new BrokerError("AUDIT_UNAVAILABLE", "Audit evidence chain failed integrity verification");
-      }
-      let evidence: unknown;
-      try {
-        evidence = parseJsonStrict(row.evidence_json);
-      } catch {
-        throw new BrokerError("AUDIT_UNAVAILABLE", "Audit evidence chain failed integrity verification");
-      }
-      const expectedHash = sha256(canonicalJson({
-        requestId: row.request_id,
-        principalId: row.principal_id,
-        tool: row.tool,
-        eventType: row.event_type,
-        decision: row.decision,
-        resultClass: row.result_class,
-        targetRef: row.target_ref,
-        policyVersion: row.policy_version,
-        evidence,
-        timestampMs: row.timestamp_ms,
-        previousHash
-      }));
-      if (row.event_hash !== expectedHash) {
-        throw new BrokerError("AUDIT_UNAVAILABLE", "Audit evidence chain failed integrity verification");
-      }
-      previousHash = expectedHash;
+    verifyAuditChain(this.auditRows(), failAuditChain);
+  }
+
+  /**
+   * Permanently deletes audit events older than the newest `retainEvents`, except those that unfinished work still
+   * needs. The deletion and the event that records it (see audit-chain.ts) commit together. The deleted range is
+   * verified first, so pruning cannot hide a changed event. Returns undefined when fewer than `minEvents` events are due.
+   */
+  pruneAudit(options: AuditPruneOptions): AuditPruneResult | undefined {
+    const { retainEvents, minEvents = 1, nowMs = Date.now() } = options;
+    if (!Number.isSafeInteger(retainEvents) || retainEvents < 2 || !Number.isSafeInteger(minEvents) || minEvents < 1 ||
+        !validAuditTimestamp(nowMs)) {
+      throw new BrokerError("PRECONDITION_FAILED", "Audit pruning options are malformed");
     }
+    return this.runTransaction(() => {
+      // The checkpoint event becomes one of the retained events, so the event at this offset is the newest one to delete.
+      // It is not counted as due, or a ledger of exactly `retainEvents` events would be pruned again every time.
+      const newest = this.database.prepare("SELECT sequence FROM audit_events ORDER BY sequence DESC LIMIT 1 OFFSET ?")
+        .get(retainEvents - 1) as { sequence: number } | undefined;
+      const previous = this.auditCheckpoint();
+      const start = previous?.throughSequence ?? 0;
+      if (newest === undefined || newest.sequence - start <= minEvents) return undefined;
+      const rows = this.database.prepare("SELECT * FROM audit_events WHERE sequence <= ? ORDER BY sequence")
+        .all(Math.min(newest.sequence, start + AUDIT_PRUNE_BATCH_EVENTS)) as unknown as AuditRow[];
+      const through = rows.at(-1);
+      if (through === undefined || through.sequence <= start) return undefined;
+      rows.forEach(validateStoredAuditRow);
+      verifyAuditRows(rows as unknown as AuditChainRow[], previous, failAuditChain);
+      const next = this.database.prepare("SELECT previous_hash FROM audit_events WHERE sequence > ? ORDER BY sequence LIMIT 1")
+        .get(through.sequence) as { previous_hash: string } | undefined;
+      if (next?.previous_hash !== through.event_hash) failAuditChain();
+
+      const isNeeded = this.auditEventsNeededByUnfinishedWork();
+      const kept: AuditRow[] = [];
+      let throughTimestampMs = previous?.throughTimestampMs ?? 0;
+      const receivedAt = this.database.prepare("SELECT received_at_ms FROM requests WHERE request_id = ?");
+      const remove = this.database.prepare("DELETE FROM audit_events WHERE sequence = ?");
+      for (const row of rows) {
+        if (isNeeded(row)) { kept.push(row); continue; }
+        const request = receivedAt.get(row.request_id) as { received_at_ms: number } | undefined;
+        throughTimestampMs = Math.max(throughTimestampMs, row.timestamp_ms, request?.received_at_ms ?? 0);
+        if (remove.run(row.sequence).changes !== 1) throw new BrokerError("CONFLICT", "Audit event changed during pruning", true);
+      }
+      const deletedCount = rows.length - kept.length;
+      const checkpoint: AuditCheckpoint = {
+        throughSequence: through.sequence,
+        throughHash: through.event_hash,
+        throughTimestampMs,
+        keptCount: kept.length,
+        keptDigest: auditKeptDigest(kept as unknown as AuditChainRow[])
+      };
+      this.insertAudit({
+        requestId: `audit-prune-${through.sequence}`,
+        principalId: "owner",
+        tool: AUDIT_PRUNE_TOOL,
+        eventType: "completion",
+        decision: "allow",
+        resultClass: AUDIT_PRUNE_RESULT,
+        targetRef: "host:broker-ledger",
+        policyVersion: "policy-internal",
+        evidence: { ...checkpoint, deletedCount, retainEvents },
+        timestampMs: nowMs
+      });
+      // A checkpoint that cannot be read back would make the ledger unverifiable; roll everything back instead.
+      if (canonicalJson(this.auditCheckpoint() ?? null) !== canonicalJson(checkpoint)) failAuditChain();
+      return { deletedCount, keptCount: kept.length };
+    });
+  }
+
+  private auditCheckpoint(): AuditCheckpoint | undefined {
+    const row = this.database.prepare("SELECT * FROM audit_events WHERE tool = ? ORDER BY sequence DESC LIMIT 1")
+      .get(AUDIT_PRUNE_TOOL) as AuditChainRow | undefined;
+    const checkpoint = auditCheckpointOf(row);
+    if (row !== undefined && checkpoint === undefined) failAuditChain();
+    return checkpoint;
+  }
+
+  /**
+   * Restart recovery, project pins and the startup checks of container and guest Jobs read the audit events of these
+   * Requests and Jobs, so pruning leaves them in place until the work is finished.
+   */
+  private auditEventsNeededByUnfinishedWork(): (row: AuditRow) => boolean {
+    const jobs = new Set((this.database.prepare(`
+      SELECT job_id FROM jobs WHERE state IN ('queued', 'running', 'unknown') OR container_metadata_json <> '' OR guest_result_json <> ''
+    `).all() as Array<{ job_id: string }>).map((job) => job.job_id));
+    const requests = new Set((this.database.prepare("SELECT request_id, state, job_id FROM requests").all() as
+      Array<{ request_id: string; state: RequestState; job_id: string | null }>)
+      .filter((request) => !isPrunableRequestState(request.state) || (request.job_id !== null && jobs.has(request.job_id)))
+      .map((request) => request.request_id));
+    return (row) => {
+      if (requests.has(row.request_id)) return true;
+      // Recovery events name their Job in the request identity, `job-<kind>-<job id>-<revision>`.
+      const recovered = /^job-[a-z-]+-(job:.+)-\d+$/u.exec(row.request_id)?.[1];
+      if (recovered !== undefined && jobs.has(recovered)) return true;
+      if (row.target_ref.startsWith("job:") && jobs.has(row.target_ref.slice("job:".length))) return true;
+      const evidence = parseJsonStrict(row.evidence_json);
+      return isPlainDataRecord(evidence) && typeof evidence.jobId === "string" && jobs.has(evidence.jobId);
+    };
   }
 
   /**
@@ -6922,6 +7015,15 @@ function failureRequestState(resultClass: string): RequestState {
   if (resultClass === "VERIFICATION_FAILED") return "VERIFICATION_FAILED";
   if (resultClass === "UNKNOWN_OUTCOME") return "UNKNOWN";
   return "FAILED";
+}
+
+/** Finished with a known outcome: nothing reads the audit events of such a Request again except owner queries. */
+function isPrunableRequestState(state: RequestState): boolean {
+  return isTerminalRequestState(state) && state !== "UNKNOWN";
+}
+
+function failAuditChain(): never {
+  throw new BrokerError("AUDIT_UNAVAILABLE", "Audit evidence chain failed integrity verification");
 }
 
 function isTerminalRequestState(state: RequestState): boolean {

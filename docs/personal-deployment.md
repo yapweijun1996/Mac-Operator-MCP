@@ -646,7 +646,7 @@ discard audit records written after the repair.
 The audit ledger holds its maximum of 200,000 events or 128 MiB, so no request can be recorded and all are refused.
 Do not restart the service in this state: if any request is unfinished, startup must record it, that write is refused
 too, and the service stays down.
-Never delete audit rows. Export first; this reads the ledger over a read-only connection and works while it is full:
+Never delete audit rows by hand: the hash chain would no longer verify and the service would not start. Export first; this reads the ledger over a read-only connection and works while it is full:
 
     node scripts/export-audit-archive.mjs create-key <KEY FILE>
     node scripts/export-audit-archive.mjs export "$HOME/Library/Application Support/MacOperator/personal" <ARCHIVE DIRECTORY> <KEY FILE>
@@ -654,8 +654,26 @@ Never delete audit rows. Export first; this reads the ledger over a read-only co
 
 Both paths need an existing owner-only (`0700`) parent. Keep the key file away from the archives; without it they cannot
 be read. The export refuses a ledger whose tail does not match the signed anchor. Recovery after that is a reviewed
-release with a higher `DEFAULT_AUDIT_RETENTION`; there is no audit rotation yet. Raise `AUDIT_EXPORT_MAX_PLAINTEXT_BYTES`
+release with a higher `DEFAULT_AUDIT_RETENTION`. Old events are normally deleted long before this point (next section), so
+also find out why that failed. Raise `AUDIT_EXPORT_MAX_PLAINTEXT_BYTES`
 with it, so that a full ledger can still be exported.
+
+## Old audit events are deleted automatically
+
+The service keeps the newest 100,000 audit events (`AUDIT_RETAIN_EVENTS`). At startup and every hour, once more than
+1,000 older events are due, it deletes them and logs `AUDIT_LEDGER_PRUNED` with the counts. **Deleted events are not
+archived and cannot be recovered.** Run the export of the previous section first if you want to keep them.
+
+- Events of unfinished or `unknown` requests and jobs stay, whatever their age, because restart recovery reads them. The
+  ledger therefore holds somewhat more than 100,000 events.
+- One run covers at most 10,000 events, so a large backlog shrinks over several hours.
+- `broker.sqlite` does not get smaller. It reuses the freed space, so it stops growing.
+- Requests and jobs are not deleted; only their audit events are. The audit view and the validation history of a
+  worktree task reach back only as far as the retained events.
+- A release from before this feature refuses to start on a pruned ledger. To go back, restore the state backup that was
+  taken before the first pruning, which loses everything recorded since.
+- `AUDIT_LEDGER_PRUNE_FAILED` means that nothing was deleted. The service continues, and the warning below follows if the
+  ledger fills up.
 
 ## The log or a notification says the audit ledger is almost full
 
@@ -663,6 +681,9 @@ The supervisor compares the audit ledger with both limits at startup and every h
 `AUDIT_LEDGER_NEARLY_FULL` with the current use on each check and shows a macOS notification at most once a day, or
 once every 6 hours from 95%. The notification depends on the owner's macOS notification settings, so the log line is
 the reliable record. The warning does not stop the service, export anything or free any space.
+
+Because old events are deleted automatically, this warning means that the deletion fails or cannot keep up. Look for
+`AUDIT_LEDGER_PRUNE_FAILED` in the log first.
 
 Act while the service still works: export the ledger as described in the previous section, then deploy a reviewed
 release with a higher `DEFAULT_AUDIT_RETENTION`.

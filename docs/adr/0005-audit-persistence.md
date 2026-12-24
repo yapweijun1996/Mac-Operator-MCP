@@ -74,12 +74,12 @@ status or MCP response contract. A publication outage makes this readback, and
 subsequent request admission, fail closed. This is a host readback boundary,
 not an external immutable audit anchor.
 
-The append-only audit store now has an explicit bounded retention guard. It
+The audit store now has an explicit bounded retention guard. It
 accounts for the persisted textual audit fields and rejects the next write when
 either the configured event-count or logical-byte limit would be crossed. It
 does not delete or compact rows; startup rejects a database already beyond the
 selected bound, so recovery requires an explicit operator export/migration
-procedure. The default bound is 200,000 events or 128 MiB. This is a local
+procedure. Deletion happens only through `pruneAudit`, described below. The default bound is 200,000 events or 128 MiB. This is a local
 resource and fail-closed retention boundary, not external immutable storage or
 a completed production retention/recovery policy. The export plaintext budget
 must stay large enough for a ledger at this bound, because export is the first
@@ -87,6 +87,22 @@ recovery step. Startup reconciliation appends events, so a Broker with
 unfinished requests cannot start on a full ledger; the personal deployment
 exports through `scripts/export-audit-archive.mjs`, which reads SQLite over a
 read-only connection and never opens the Broker store.
+
+Decision of 2026-12-24 (owner): the personal service keeps the newest 100,000
+events and permanently deletes older ones, without an archive. `pruneAudit`
+verifies the range it is about to delete, deletes it and appends one
+`internal_audit_prune` event in the same transaction. That event is a
+checkpoint: the last pruned sequence, the hash at which the remaining chain
+starts, and a digest of the older events that were kept. Because it is part of
+the chain, the keyed anchor of the tail authenticates it, and no schema change
+is needed. Startup, export, backup and anchor repair verify pruned and unpruned
+ledgers with the same code (`audit-chain.ts`). Events of unfinished or `unknown`
+work, and of container and guest jobs, are kept because recovery and startup
+checks read them. Consequences: evidence older than the retained events is gone;
+startup can no longer compare an old finished request with its intent event, and
+accepts the missing event only for requests received before the checkpoint time;
+releases without this feature refuse a pruned ledger. The packaged Broker does
+not call `pruneAudit` and keeps the fail-closed bound alone.
 
 The persistence boundary also publishes `schemas/ledger-records.schema.json`,
 a versioned envelope contract for Request, Approval, Job, and Audit records.

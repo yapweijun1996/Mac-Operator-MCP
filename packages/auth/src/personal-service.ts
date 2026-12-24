@@ -23,7 +23,7 @@ import { configSchema, G1_SCOPES, G1_TOOLS, READ_SCOPES, READ_TOOLS, W1_READ_SCO
 import { configureIssuerNetwork } from "./issuer-network.js";
 import { enableConnectionDiagnostics } from "./connection-diagnostics.js";
 import { describeStartupFailure } from "./startup-diagnostics.js";
-import { createAuditCapacityMonitor } from "./audit-capacity-monitor.js";
+import { AUDIT_PRUNE_MIN_EVENTS, AUDIT_RETAIN_EVENTS, createAuditCapacityMonitor } from "./audit-capacity-monitor.js";
 import { createDiskSpaceMonitor } from "./disk-space-monitor.js";
 import { createThreadpoolWatchdog } from "./threadpool-watchdog.js";
 import { buildR1TargetRules, r1FilesystemRoots } from "./r1-policy.js";
@@ -196,6 +196,7 @@ async function start(root: string) {
     store = openStore(data);
     const openedStore = store;
     auditCapacity = createAuditCapacityMonitor({ read: () => openedStore.auditCapacity(),
+      prune: () => openedStore.pruneAudit({ retainEvents: AUDIT_RETAIN_EVENTS, minEvents: AUDIT_PRUNE_MIN_EVENTS }),
       notify: usage => notifyOwner("Mac Operator: audit ledger almost full", `The audit ledger is ${usage}. Export it now; every MCP call stops when it is full.`) });
     auditCapacity.start();
     const verified = await (await policyVerifier(data)).verifyFile(join(data, "policy.json"));
