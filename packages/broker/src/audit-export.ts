@@ -17,7 +17,11 @@ const AUDIT_EXPORT_NONCE_BYTES = 12;
 const AUDIT_EXPORT_TAG_BYTES = 16;
 const AUDIT_EXPORT_HEADER_PREFIX_BYTES = AUDIT_EXPORT_MAGIC.byteLength + 1 + 2;
 const AUDIT_EXPORT_MAX_KEY_ID_BYTES = 128;
-const AUDIT_EXPORT_MAX_PLAINTEXT_BYTES = 128 * 1024 * 1024 + 256 * 1024;
+/**
+ * Must hold any ledger within DEFAULT_AUDIT_RETENTION, or a full ledger could not be exported before recovery. JSON
+ * escaping can double the 128 MiB of stored text, and field names add about 230 bytes to each of 200,000 events.
+ */
+const AUDIT_EXPORT_MAX_PLAINTEXT_BYTES = 320 * 1024 * 1024;
 const AUDIT_EXPORT_MAX_ENCRYPTED_BYTES = AUDIT_EXPORT_MAX_PLAINTEXT_BYTES + AUDIT_EXPORT_MAX_KEY_ID_BYTES + 64;
 const AUDIT_EXPORT_MAX_EVENTS = 1_000_000;
 

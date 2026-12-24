@@ -79,9 +79,14 @@ accounts for the persisted textual audit fields and rejects the next write when
 either the configured event-count or logical-byte limit would be crossed. It
 does not delete or compact rows; startup rejects a database already beyond the
 selected bound, so recovery requires an explicit operator export/migration
-procedure. The default bound is 100,000 events or 128 MiB. This is a local
+procedure. The default bound is 200,000 events or 128 MiB. This is a local
 resource and fail-closed retention boundary, not external immutable storage or
-a completed production retention/recovery policy.
+a completed production retention/recovery policy. The export plaintext budget
+must stay large enough for a ledger at this bound, because export is the first
+recovery step. Startup reconciliation appends events, so a Broker with
+unfinished requests cannot start on a full ledger; the personal deployment
+exports through `scripts/export-audit-archive.mjs`, which reads SQLite over a
+read-only connection and never opens the Broker store.
 
 The persistence boundary also publishes `schemas/ledger-records.schema.json`,
 a versioned envelope contract for Request, Approval, Job, and Audit records.

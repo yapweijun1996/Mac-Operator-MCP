@@ -1,5 +1,26 @@
 # Mac-Operator-MCP Progress
 
+## Audit ledger full, every request refused: FIX TESTED ON A COPY, NOT DEPLOYED — 2026-12-24
+
+At 06:33Z the ledger reached its default bound of 100,000 events (57 MiB of the 128 MiB byte bound), and every MCP call
+returned `Audit retention bound reached`. The chain and the anchor were intact. About 65% of the events came from
+`mac_terminal_exec` (five per successful command, with its approval issue) and 33% from `mac_capabilities`, polled about
+every 30 s. The busiest day, 2026-12-23, wrote 23,428 events.
+
+A restart does not help. On a private copy the deployed build ran for 158 s and then failed with the same error, because
+eight unfinished requests each needed a reconciliation event. Those 158 s were a second defect: startup looks up the
+audit intent of each of 12,950 approved requests, and `audit_events` had no index on `request_id`.
+
+Fix: bound raised to 200,000 events, an index on `audit_events(request_id, event_type)`, an export budget of 320 MiB
+(100,000 events already take 81 MiB, so the old 128 MiB would have failed near 157,000), and
+`scripts/export-audit-archive.mjs`, which exports a full ledger without opening the Broker store. On the copy: export
+and readback of 100,000 events verified with the database hash unchanged; startup 4.1 s with all eight requests
+reconciled; at 200,000 events startup took 4.9 s, the next append was refused and the export still worked (2.4 GB peak
+memory). Full suite: 2,399 passed, 19 skipped, 0 failed.
+
+Open: export the live ledger, then deploy (both need the owner). There is still no audit rotation: the new bound fills in
+about 25 days at the average rate so far, or 4 days at the 2026-12-23 rate. Each append sums the whole table (about 40 ms at 100,000 events, 60 ms at 200,000).
+
 ## Session slots held by hung requests: FIX CODED, NOT DEPLOYED — 2026-12-09
 
 From 10:19Z every MCP call returned `Session request capacity is exhausted`. Eight

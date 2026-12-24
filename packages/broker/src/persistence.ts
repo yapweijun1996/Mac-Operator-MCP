@@ -550,7 +550,7 @@ export interface AuditRetentionPolicy {
 }
 
 export const DEFAULT_AUDIT_RETENTION: Readonly<AuditRetentionPolicy> = Object.freeze({
-  maxEvents: 100_000,
+  maxEvents: 200_000,
   maxBytes: 128 * 1024 * 1024
 });
 
@@ -951,6 +951,8 @@ export class BrokerStore {
         requesting_principal_id, tool, contract_version, target_kind, target_ref,
         payload_digest, policy_version, approval_class, issued_at_ms, approval_id
       );
+      -- Startup looks up the audit intent of every approved request; without this each lookup scans the whole ledger.
+      CREATE INDEX IF NOT EXISTS audit_events_request_idx ON audit_events(request_id, event_type);
       `);
       this.migrateSchema(schemaVersion);
       this.verifyCoreSchemaLayout();

@@ -8,6 +8,12 @@ audit ledger and verifies it without exposing event rows. It is separate from
 SQLite backup/restore: an audit archive is evidence, not a database cutover
 source.
 
+The commands below need the packaged `broker-service.json` and its Keychain
+items, and they open the Broker store, which fails on a full ledger that has
+unfinished requests. The personal deployment uses
+`scripts/export-audit-archive.mjs` instead; see "Every MCP call says `Audit
+retention bound reached`" in `docs/personal-deployment.md`.
+
 ## Preconditions
 
 - The packaged `broker-service.json` is an owner-only `0600` file and passes

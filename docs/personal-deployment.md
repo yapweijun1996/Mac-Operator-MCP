@@ -641,6 +641,22 @@ extends the anchored one. It asks for confirmation, stops the service, backs up 
 and starts the service. It refuses every other mismatch. It does not restore the backup by itself, because that would
 discard audit records written after the repair.
 
+## Every MCP call says `Audit retention bound reached`
+
+The audit ledger holds its maximum of 200,000 events or 128 MiB, so no request can be recorded and all are refused.
+Do not restart the service in this state: if any request is unfinished, startup must record it, that write is refused
+too, and the service stays down.
+Never delete audit rows. Export first; this reads the ledger over a read-only connection and works while it is full:
+
+    node scripts/export-audit-archive.mjs create-key <KEY FILE>
+    node scripts/export-audit-archive.mjs export "$HOME/Library/Application Support/MacOperator/personal" <ARCHIVE DIRECTORY> <KEY FILE>
+    node scripts/export-audit-archive.mjs inspect <ARCHIVE FILE> <KEY FILE>
+
+Both paths need an existing owner-only (`0700`) parent. Keep the key file away from the archives; without it they cannot
+be read. The export refuses a ledger whose tail does not match the signed anchor. Recovery after that is a reviewed
+release with a higher `DEFAULT_AUDIT_RETENTION`; there is no audit rotation yet. Raise `AUDIT_EXPORT_MAX_PLAINTEXT_BYTES`
+with it, so that a full ledger can still be exported.
+
 ## Startup failure reason and low disk warning
 
 After `Personal service failed closed`, the log has a `Failure (...)` line with the error name, errno code, source
