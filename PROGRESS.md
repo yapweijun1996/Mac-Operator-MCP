@@ -1,6 +1,6 @@
 # Mac-Operator-MCP Progress
 
-## Code review of auth, broker and edge: 9 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
+## Code review of auth, broker and edge: 10 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
 
 | Commit | Change | Live since (+08) |
 |---|---|---|
@@ -25,9 +25,10 @@ Rollback: `0eb2945` changes no stored data. The first automatic pruning ran at t
 addon. The deployed build kept mode 755 on a scratch repository. The two live tools were not exercised end to end, because
 every write needs an owner approval. The request records kept on this installation show no successful write by either tool.
 
-Fixed, not deployed: a terminal session that ends after its Job lease expired (sleep, long stall) is now saved as `unknown`
-and frees its slot; before, two of them blocked `mac_terminal_session` until a restart. TypeScript only, no native rebuild.
-Full local suite: 2,447 passed, 19 skipped, 0 failed.
+`237a118`, live since 16:38: a terminal session that ends after its Job lease expired (sleep, long stall) is saved as
+`unknown` and frees its slot; before, two of them blocked `mac_terminal_session` until a restart. Checked live: two sessions
+at once, input and output, stop, and a new session afterwards. The expired lease itself was only tested with a simulated
+clock. Full local suite: 2,447 passed, 19 skipped, 0 failed.
 
 Open, not started: a patch over several files can stop half applied; the limit on hung reads misses reads that are still waiting, and blocks the
 tool until a restart once reached; one deleted worktree folder breaks the worktree list. The recovery of old jobs
