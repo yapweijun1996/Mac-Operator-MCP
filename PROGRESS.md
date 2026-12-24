@@ -1,5 +1,31 @@
 # Mac-Operator-MCP Progress
 
+## Code review of auth, broker and edge: 8 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
+
+| Commit | Change | Live since (+08) |
+|---|---|---|
+| `fb293d6` | Login and request limits count per visitor; internal routes come before public limits; a full session table evicts the oldest unauthenticated sessions; a busy or full database no longer seals the auth store | 15:30 |
+| `aaa0fe0` | An unsafe Git setting in one project no longer stops startup | 15:45 |
+| `2b35dd0` | Warning from 80% of either audit limit | 15:45 |
+| `dd354bc` | Audit events older than the newest 100,000 are deleted automatically, without an archive (owner decision) | 15:58 |
+| `db13204` | Restart recovery reaches new leftovers and stops repeating settled jobs | 16:05 |
+| `0eb2945` | Audit appends keep running totals instead of counting the ledger | 16:11 |
+
+Last full local suite, at `0eb2945`: 2,441 passed, 19 skipped, 0 failed. Each deployment took a stopped-state backup and was
+followed by a successful `mac_health` and `mac_terminal_exec`; the last one was offline for about 15 s.
+
+Measured on a copy of the live ledger (101,299 events): one append went from 46 ms to 17 ms with the signed anchor, and from
+34 ms to under 0.1 ms without it, so the anchor is now nearly all of the cost. Live, a trivial terminal command took 227 and
+276 ms before and 144, 172 and 180 ms after; that is too few samples for more than a rough comparison.
+
+Rollback: `0eb2945` changes no stored data. The first automatic pruning ran at the 16:05 start, so a release older than
+`dd354bc` refuses this ledger; going back that far needs the backup taken before that start and loses everything recorded since.
+
+Open, not started: replacing a file drops its permission bits; a patch over several files can stop half applied; terminal
+sessions whose final save fails keep their slots; the limit on hung reads misses reads that are still waiting, and blocks the
+tool until a restart once reached; one deleted worktree folder breaks the worktree list. 11 old jobs are left for recovery at
+the next restart.
+
 ## Audit ledger full, every request refused: FIXED AND DEPLOYED — 2026-12-24
 
 At 06:33Z the ledger reached its default bound of 100,000 events (57 MiB of the 128 MiB byte bound), and every MCP call
@@ -23,8 +49,8 @@ service listened again 11 s after start, the eight requests were reconciled, the
 `mac_health` and `mac_terminal_exec` succeeded. A build older than `0759fc9` can no longer start on this ledger, because it
 now holds more than 100,000 events; roll back only to a build with the higher bound.
 
-Open: there is still no audit rotation or early warning: the new bound fills in
-about 25 days at the average rate so far, or 4 days at the 2026-12-23 rate. Each append sums the whole table (about 40 ms at 100,000 events, 60 ms at 200,000).
+The two gaps left open here, no rotation or warning and a full-table sum on each append, were closed the same day; see
+the entry above.
 
 ## Session slots held by hung requests: FIX CODED, NOT DEPLOYED — 2026-12-09
 

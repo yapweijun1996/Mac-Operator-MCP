@@ -37,6 +37,10 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 - Reviewed and downgraded: with bind host `127.0.0.1`, a token size cap, an algorithm allowlist and local-only signature verification, a bogus token costs one local verify. Status: **Accepted** (no code change).
 - Check: the server binds loopback only; token verification does no network call before the signature is valid.
 
+### 2.3 Check the perimeter before stating exposure
+- Seen: a flaw reproduced on a scratch instance was not always reachable from outside, because the proxy in front already restricted some of the routes.
+- Check: test each route through the public address, and report "flaw in the code" and "reachable by strangers" as two separate facts. Fix both kinds, because proxy rules change.
+
 ## 3. Storage and availability
 
 ### 3.1 Fail-closed storage can become fail-dead
@@ -85,6 +89,15 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 
 ### 5.2 A "proof" is only what you ran
 - Distinguish in PRs: ran and passed / typechecked only / not run and why.
+
+### 5.3 Test storage changes on a copy of the real ledger
+- Seen: small fixtures passed while the real ledger showed the problems: startup took minutes without an index, recovery retried the same 100 jobs, and each append took 30 ms.
+- Check: take a private copy, open it with the old and the new build, and compare startup time, append time, totals, and a second and third restart. Never point a test at the live database or its anchor.
+- Measure with the same options as production. Without the signed anchor an append looked over 400 times faster; with it, the real gain was less than 3 times.
+
+### 5.4 Deploy one stored-data change at a time
+- Order that worked: wait until no job is queued or running, stop the service, back up state and build output, check the backup, build, start, wait for the port, then call real tools.
+- Before the change, write down which older release can still open the data afterwards. A pruned ledger, for example, cannot be opened by a release that does not know pruning.
 
 ## 6. Git and cloud-session pitfalls
 
