@@ -708,6 +708,21 @@ If a process sample of the service shows its `libuv-worker` threads all inside `
 The supervisor checks this every 10 seconds, and after 3 silent checks it logs `THREADPOOL_STARVED` and kills itself (a normal exit would
 wait for the blocked threads) so launchd restarts it within about a minute.
 
+## A read tool says `earlier ... requests never finished`
+
+A read that is blocked in macOS (a dead network mount, an unanswered permission prompt) cannot be cancelled. The Broker
+limits what such reads can take:
+
+- At most 4 requests of one read tool run at a time, counting those that already timed out. Others wait for a turn, up to
+  the tool's deadline. When all 4 have timed out, the tool answers `CONFLICT` with `retryable: false`.
+- File and process reads run in worker threads. A worker that does not stop within 2 seconds after its timeout is logged
+  as `WORKER_STUCK` and replaced, so the file tools stay available. Up to 16 stuck workers are replaced.
+
+When one of these limits is reached, the supervisor logs `READS_STUCK` with the cause. It restarts itself
+(`READS_STUCK_RESTART`) as soon as no request, job or terminal session is running, but not within 10 minutes after a
+start, so a cause that is still there cannot cause a restart loop. Fix the cause: unmount the dead volume or answer the
+prompt. If the reads finish by themselves, the tool works again and no restart happens.
+
 After a restart, if the supervisor stays silent and `sample <pid>` shows the main thread in `open` while reading a
 `package.json`, macOS is waiting for an answer to a file-access prompt for `node` (the checkout lives in
 `~/Documents`). Answer the prompt on the Mac screen, or grant Full Disk Access to the Homebrew `node` binary. Moving the

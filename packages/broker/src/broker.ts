@@ -197,8 +197,8 @@ const MAX_CLOCK_SKEW_MS = 60_000;
 const DEFAULT_MAX_ACTIVE_REQUESTS_PER_SESSION = 8;
 const DEFAULT_GUI_PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_READ_DEADLINE_GRACE_MS = 5_000;
-/** Timed-out reads of one tool that may still be running before that tool is refused; matches the libuv pool size. */
-const MAX_ABANDONED_READS_PER_TOOL = 4;
+/** Started, unfinished reads of one tool, including timed-out ones; matches the libuv pool size. */
+const MAX_RUNNING_READS_PER_TOOL = 4;
 const MAX_ACTIVE_REQUESTS_PER_SESSION = 64;
 const DEFAULT_MAX_ACTIVE_REQUESTS_GLOBAL = 64;
 const MAX_ACTIVE_REQUESTS_GLOBAL = 256;
@@ -288,7 +288,7 @@ export class Broker {
   private readonly jobLeaseOwnerId: string;
   private readonly activeRequestsBySession = new Map<string, number>();
   private readonly activeAsyncTasks = new Map<string, Promise<void>>();
-  private readonly abandonedReads = new Map<string, number>();
+  private readonly readSlots = new Map<string, ReadSlots>();
   private closing = false;
   private closePromise: Promise<void> | undefined;
 
@@ -436,33 +436,77 @@ export class Broker {
     finally { clearTimeout(timer); probe.catch(() => undefined); }
   }
 
-  /** A read-only request that never settles would hold its session slot forever; fail it instead. Mutations keep their own outcome rules. */
-  private async withReadDeadline<T>(request: BrokerRequest, toolPolicy: { mutation: boolean; timeoutMs: number }, start: () => Promise<T>): Promise<T> {
+  /**
+   * A read-only request that never settles would hold its session slot forever; fail it instead. A started read cannot
+   * be cancelled, so at most MAX_RUNNING_READS_PER_TOOL of one tool run at a time, counting those that already timed
+   * out; further reads wait for a slot. Mutations keep their own outcome rules.
+   */
+  private async withReadDeadline<T>(request: BrokerRequest, toolPolicy: { mutation: boolean; timeoutMs: number },
+    assertAuthority: () => void, start: () => Promise<T>): Promise<T> {
     if (toolPolicy.mutation) return start();
     const tool = request.tool;
-    // A timed-out read cannot be cancelled, so bound how many may still be running before starting another.
-    if ((this.abandonedReads.get(tool) ?? 0) >= MAX_ABANDONED_READS_PER_TOOL) {
-      throw new BrokerError("CONFLICT", "Earlier timed-out requests for this tool are still running", true);
-    }
-    const work = start();
-    const settled = (): void => {
-      const remaining = (this.abandonedReads.get(tool) ?? 0) - 1;
-      if (remaining > 0) this.abandonedReads.set(tool, remaining);
-      else this.abandonedReads.delete(tool);
-    };
     const limitMs = toolPolicy.timeoutMs + this.readDeadlineGraceMs;
+    const slots = this.readSlots.get(tool) ?? { running: 0, abandoned: 0, waiting: new Set<(error?: BrokerError) => void>() };
+    this.readSlots.set(tool, slots);
+    if (slots.abandoned >= MAX_RUNNING_READS_PER_TOOL) throw stuckReadsError(tool);
+    if (slots.running >= MAX_RUNNING_READS_PER_TOOL) {
+      await new Promise<void>((resolve, reject) => {
+        const wake = (error?: BrokerError): void => {
+          clearTimeout(timer);
+          slots.waiting.delete(wake);
+          if (error) reject(error); else resolve();
+        };
+        const timer = setTimeout(() => wake(new BrokerError("CONFLICT", "Earlier requests for this tool are still running", true)), limitMs);
+        timer.unref();
+        slots.waiting.add(wake);
+      });
+      // The slot was handed over with `running` unchanged; give it back if the request may no longer start.
+      try {
+        if (this.closing) throw new BrokerError("CANCELLED", "Broker is shutting down");
+        assertAuthority();
+      } catch (error) { this.releaseReadSlot(tool, slots); throw error; }
+    } else slots.running += 1;
+    const work = start();
+    let abandoned = false;
+    const settled = (): void => {
+      if (abandoned) slots.abandoned -= 1;
+      this.releaseReadSlot(tool, slots);
+    };
+    work.then(settled, settled);
     let timer: NodeJS.Timeout | undefined;
     const expired = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
         console.warn(`REQUEST_DEADLINE: ${request.tool} ${request.requestId} exceeded ${limitMs} ms and was failed`);
-        this.abandonedReads.set(tool, (this.abandonedReads.get(tool) ?? 0) + 1);
-        work.then(settled, settled);
+        abandoned = true;
+        slots.abandoned += 1;
+        if (slots.abandoned >= MAX_RUNNING_READS_PER_TOOL) for (const wake of [...slots.waiting]) wake(stuckReadsError(tool));
         reject(new BrokerError("TIMEOUT", "Read-only request exceeded its deadline", true));
       }, limitMs);
       timer.unref();
     });
     try { return await Promise.race([work, expired]); }
-    finally { clearTimeout(timer); work.catch(() => undefined); }
+    finally { clearTimeout(timer); }
+  }
+
+  private releaseReadSlot(tool: string, slots: ReadSlots): void {
+    const [next] = slots.waiting;
+    if (next) { next(); return; }
+    slots.running -= 1;
+    if (slots.running === 0) this.readSlots.delete(tool);
+  }
+
+  /** Why reads cannot recover without a restart, or undefined. The service restarts itself on it once `idle()`. */
+  stuckReads(): string | undefined {
+    const tools = [...this.readSlots].filter(([, slots]) => slots.abandoned >= MAX_RUNNING_READS_PER_TOOL).map(([tool]) => tool);
+    if (tools.length > 0) return `requests that never finish block ${tools.join(", ")}`;
+    if (this.filesystemExecutor.stuck?.() === true) return "file workers that never finish use up the file tools";
+    if (this.processExecutor.stuck?.() === true) return "process workers that never finish use up the process tools";
+    return undefined;
+  }
+
+  /** No request, background job or terminal session is running, so a restart interrupts nothing. */
+  idle(): boolean {
+    return this.activeRequestsBySession.size === 0 && this.activeAsyncTasks.size === 0;
   }
 
   private runtimeCapabilityDisabledReason(toolName: string): string | undefined {
@@ -1869,7 +1913,8 @@ export class Broker {
           warnings: started.result.warnings, truncated: false, verification: started.result.verification,
           duration_ms: Math.max(0, this.now() - startedAt) };
       }
-      const dispatched = await this.withReadDeadline(request, toolPolicy, () => this.dispatch(request!, policy, execution, toolPolicy));
+      const dispatched = await this.withReadDeadline(request, toolPolicy,
+        () => this.ensureActiveAuthority(request!, execution.target, execution.additionalTargets ?? []), () => this.dispatch(request!, policy, execution, toolPolicy));
       // Re-check every normalized target immediately before publishing a
       // success. Multi-root inspections keep additional targets in the
       // execution plan; a policy change on any one of them must fail closed.
@@ -4281,7 +4326,8 @@ export class Broker {
       const owner = request.principal.principalId;
       return read({ project_root: plan.projectRoot, worktrees: gateway.worktrees.list(plan.projectRoot, owner)
         .map((record) => ({ worktree: record.worktree, branch_name: record.branchName, base_ref: record.baseRef, task_id: record.taskId })) },
-      {}, unresolvedWorktreeWarnings(await gateway.worktrees.unresolved(plan.projectRoot, owner)));
+      {}, [...unresolvedWorktreeWarnings(await gateway.worktrees.unresolved(plan.projectRoot, owner)),
+        ...missingWorktreeWarnings(gateway.worktrees.missing(plan.projectRoot, owner))]);
     }
     if (request.tool === "mac_git_worktree_remove") {
       const removal = await gateway.worktrees.remove(plan.projectRoot, plan.worktree!, request.principal.principalId, plan.taskId!, control,
@@ -6168,9 +6214,30 @@ function unfinishedJobsMessage(blockers: ProjectPinningJobs): string {
 }
 
 /** Pending and removing records are hidden from the list, so each one is reported by task id and state (capped for the warning limit). */
+interface ReadSlots {
+  /** Started and not finished, including the abandoned ones. */
+  running: number;
+  /** Timed out for the client but still running. */
+  abandoned: number;
+  waiting: Set<(error?: BrokerError) => void>;
+}
+
+function stuckReadsError(tool: string): BrokerError {
+  return new BrokerError("CONFLICT", `${MAX_RUNNING_READS_PER_TOOL} earlier ${tool} requests never finished, so this tool is paused. ` +
+    "Retrying now does not help: it works again when they finish or after the service restarts", false);
+}
+
 function unresolvedWorktreeWarnings(records: readonly { taskId: string; state: string }[]): string[] {
   const warnings = records.slice(0, 10).map((record) => `Worktree for task ${record.taskId} is ${record.state} and is not usable; needs operator reconciliation`);
   if (records.length > 10) warnings.push(`${records.length - 10} more worktrees are pending or removing and need operator reconciliation`);
+  return warnings;
+}
+
+function missingWorktreeWarnings(records: readonly { taskId: string; worktree: string }[]): string[] {
+  // mac_git_worktree_remove needs the full path. A warning holds at most 512 characters, so an unusually long path is left out.
+  const warnings = records.slice(0, 10).map((record) => `Worktree folder for task ${record.taskId} is missing; remove it with mac_git_worktree_remove` +
+    `${record.worktree.length <= 256 ? ` (worktree ${record.worktree})` : ""}, then the task can be created again`);
+  if (records.length > 10) warnings.push(`${records.length - 10} more worktree folders are missing`);
   return warnings;
 }
 

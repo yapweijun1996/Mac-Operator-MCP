@@ -143,7 +143,9 @@ export class DevelopmentGateway {
       if (typeof args.worktree !== "string") throw new BrokerError("PRECONDITION_FAILED", "Worktree must be a canonical path");
       if (!(tool === "mac_git_worktree_remove" && typeof args.task_id === "string" && typeof args.idempotency_key === "string" &&
           this.worktrees.removalRetry(plan.projectRoot, args.worktree, request.principal.principalId, args.task_id, args.idempotency_key))) {
-        this.worktrees.require(args.worktree, plan.projectRoot, request.principal.principalId, typeof args.task_id === "string" ? args.task_id : undefined);
+        const taskId = typeof args.task_id === "string" ? args.task_id : undefined;
+        if (tool === "mac_git_worktree_remove") this.worktrees.requireForRemoval(args.worktree, plan.projectRoot, request.principal.principalId, taskId);
+        else this.worktrees.require(args.worktree, plan.projectRoot, request.principal.principalId, taskId);
       }
       plan.worktree = args.worktree;
     }

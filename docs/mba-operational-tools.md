@@ -125,6 +125,10 @@ Behaviour observed in MBA probes that the tool schemas alone do not show.
   principals' jobs. The message names up to three of your own jobs and only counts the rest. Queued or running jobs
   can be cancelled with `mac_job_cancel`, which needs an explicit owner approval (the delegated coding approver does
   not approve it); unknown jobs cannot be cancelled and stay until the owner reconciles the ledger.
+- **A worktree folder that was deleted by hand** no longer breaks `mac_git_worktree_list`: the other worktrees are listed
+  and a warning names the task and path. Every other tool refuses it with `PRECONDITION_FAILED`.
+  `mac_git_worktree_remove` with that path clears the record and Git's own entry; a branch with unmerged commits is kept.
+  The task can then be created again. A folder replaced by a symlink or something else is still refused.
 - **After removal** the worktree path for a task is deterministic, so the same task id can be created again with a
   new `idempotency_key`, and that worktree is removed with a new removal key. A key that already removed an earlier
   worktree gets `CONFLICT` ("IDEMPOTENCY_KEY_IN_USE: ... Use a new idempotency_key") and never touches the newer

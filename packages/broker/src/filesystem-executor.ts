@@ -26,6 +26,8 @@ export interface WorkerFilesystemExecutorOptions {
 export interface FilesystemExecutor {
   /** Stop accepting work and terminate owned worker threads during Broker shutdown. */
   close?(): Promise<void>;
+  /** Too many reads never finished; only a restart brings the full capacity back. */
+  stuck?(): boolean;
   stat(plan: FilesystemPathPlan, followSymlink: boolean, control: FilesystemExecutionControl): Promise<FilesystemWorkerResult>;
   read(
     plan: FilesystemPathPlan,
@@ -126,6 +128,11 @@ export class WorkerFilesystemExecutor implements FilesystemExecutor {
 
   close(): Promise<void> {
     return this.executor.close();
+  }
+
+  /** Too many reads never finished; only a restart brings the full capacity back. */
+  stuck(): boolean {
+    return this.executor.stuck();
   }
 
   activeCount(): number {

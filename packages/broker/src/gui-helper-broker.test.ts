@@ -370,9 +370,48 @@ test("a read-only request that never settles is failed at its deadline and frees
     for (let index = 0; index < 5; index++) {
       const result = await context.call("mac_capabilities");
       assert.equal(result.ok, false);
-      // Four abandoned reads may still be running; the fifth is refused without starting.
-      if (!result.ok) { assert.equal(result.result_class, index < 4 ? "TIMEOUT" : "CONFLICT"); assert.equal(result.error.retryable, true); }
+      // Four abandoned reads may still be running; the fifth is refused without starting, and a retry is not promised to help.
+      if (!result.ok) { assert.equal(result.result_class, index < 4 ? "TIMEOUT" : "CONFLICT"); assert.equal(result.error.retryable, index < 4); }
     }
     assert.equal((await context.call("mac_health")).ok, true, "timed-out requests must release their slots");
+  } finally { await context.close(); }
+});
+
+test("a burst of reads that never settle starts only four, and the tool works again when they finish", async () => {
+  const releases: (() => void)[] = [];
+  let probes = 0;
+  const context = await fixture({ probe: () => { probes += 1; return new Promise<GuiHelperReadiness>((_resolve, reject) => { releases.push(() => reject(new Error("released"))); }); } }, true, false,
+    { toolTimeoutMs: 100, broker: { guiProbeTimeoutMs: 600_000, readDeadlineGraceMs: 0, maxActiveRequestsPerSession: 8 } });
+  try {
+    assert.equal(context.broker.stuckReads(), undefined);
+    const results = await Promise.all(Array.from({ length: 8 }, () => context.call("mac_capabilities")));
+    assert.equal(probes, 4, "waiting reads must not start beside four unfinished ones");
+    assert.deepEqual(results.map((result) => result.result_class).sort(), [...Array(4).fill("CONFLICT"), ...Array(4).fill("TIMEOUT")]);
+    assert.match(context.broker.stuckReads() ?? "", /mac_capabilities/u);
+    assert.equal(context.broker.idle(), true);
+    for (const release of releases.splice(0)) release();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(context.broker.stuckReads(), undefined);
+    const again = context.call("mac_capabilities");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(probes, 5, "the tool must start work again");
+    assert.equal(context.broker.idle(), false);
+    for (const release of releases.splice(0)) release();
+    await again;
+  } finally { await context.close(); }
+});
+
+test("a burst of healthy reads waits for its turn instead of being refused", async () => {
+  let running = 0, most = 0;
+  const context = await fixture({ async probe() {
+    running += 1; most = Math.max(most, running);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    running -= 1; throw new Error("no helper");
+  } }, true, false, { broker: { maxActiveRequestsPerSession: 8 } });
+  try {
+    const results = await Promise.all(Array.from({ length: 8 }, () => context.call("mac_capabilities")));
+    assert.equal(most, 4);
+    assert.equal(new Set(results.map((result) => result.result_class)).size, 1);
+    assert.ok(results.every((result) => result.result_class !== "CONFLICT" && result.result_class !== "TIMEOUT"));
   } finally { await context.close(); }
 });

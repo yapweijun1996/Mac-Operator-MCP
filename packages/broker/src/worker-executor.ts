@@ -19,9 +19,15 @@ export interface WorkerPreMutationGate {
 }
 
 const DEFAULT_UNDO_GRACE_MS = 5_000;
+/** A terminated worker normally exits within milliseconds; after this it is blocked inside a system call. */
+const STUCK_AFTER_MS = 2_000;
+/** Stuck workers that no longer count against the concurrency limit. Each one costs a thread and some memory. */
+const MAX_STUCK_WORKERS = 16;
 
 export class BoundedWorkerExecutor<TCommand, TResult> {
   private activeWorkers = 0;
+  /** Terminated read-only workers that are blocked in the kernel. They can change nothing, so others may take their place. */
+  private readonly stuckWorkers = new Set<Worker>();
   /** Each active worker with the action that stops it at shutdown. */
   private readonly workers = new Map<Worker, () => Promise<void>>();
   private closing = false;
@@ -30,7 +36,8 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
   constructor(
     private readonly workerFactory: WorkerFactory<TCommand>,
     private readonly maxConcurrent: number,
-    private readonly undoGraceMs = DEFAULT_UNDO_GRACE_MS
+    private readonly undoGraceMs = DEFAULT_UNDO_GRACE_MS,
+    private readonly stuckAfterMs = STUCK_AFTER_MS
   ) {
     if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 64) {
       throw new Error("Worker concurrency limit must be between 1 and 64");
@@ -48,6 +55,10 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
       return Promise.reject(new BrokerError("CANCELLED", "Work authority was revoked before execution"));
     }
     if (this.activeWorkers >= this.maxConcurrent) {
+      if (this.stuck()) {
+        return Promise.reject(new BrokerError("CONFLICT", "Too many earlier requests never finished. Retrying now does not help: " +
+          "this works again when they finish or after the service restarts", false));
+      }
       return Promise.reject(new BrokerError("CONFLICT", "Worker capacity is exhausted", true));
     }
 
@@ -67,7 +78,7 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
       const release = () => {
         if (!released) {
           released = true;
-          this.activeWorkers -= 1;
+          if (!this.stuckWorkers.delete(worker)) this.activeWorkers -= 1;
           this.workers.delete(worker);
         }
       };
@@ -80,7 +91,19 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
         if (error) reject(error);
         else resolve(value as TResult);
       };
-      const terminate = () => { void worker.terminate().catch(() => undefined); };
+      const terminate = () => {
+        void worker.terminate().catch(() => undefined);
+        if (preMutation !== undefined) return;
+        const replace = () => {
+          if (released) return;
+          if (this.stuck()) { setTimeout(replace, this.stuckAfterMs).unref(); return; }
+          this.stuckWorkers.add(worker);
+          this.workers.delete(worker);
+          this.activeWorkers -= 1;
+          console.warn(`WORKER_STUCK: a read-only worker did not stop within ${this.stuckAfterMs} ms; ${this.stuckWorkers.size} of ${MAX_STUCK_WORKERS} are stuck`);
+        };
+        setTimeout(replace, this.stuckAfterMs).unref();
+      };
       const mustUndo = () => mutated && preMutation?.undoesOnDenial === true;
       const stop = (error: BrokerError) => {
         if (settled || stopError !== undefined) return;
@@ -160,10 +183,16 @@ export class BoundedWorkerExecutor<TCommand, TResult> {
     return this.activeWorkers;
   }
 
+  /** As many workers are stuck as may be replaced, so the next stuck ones use up the capacity until a restart. */
+  stuck(): boolean {
+    return this.stuckWorkers.size >= MAX_STUCK_WORKERS;
+  }
+
   /**
    * Stop accepting work and terminate every worker still owned by this
    * executor; one that must undo its changes first gets a bounded time. The
-   * promise resolves only after each Worker has exited; capacity is released
+   * promise resolves only after each Worker has exited, except read-only ones
+   * already known to be stuck; capacity is released
    * from the Worker `exit` event, so callers can safely close persistence after
    * this boundary.
    */

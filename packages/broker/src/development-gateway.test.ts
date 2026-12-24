@@ -207,6 +207,19 @@ test("V2 branch alias, build receipt and clean removal conform to their contract
   } finally { await f.close(); }
 });
 
+test("V2 list warns about a deleted worktree folder and the removal tool clears it", async () => {
+  const f = await setup(); try {
+    const gone = await f.create("gone"), fine = await f.create("fine");
+    await rm(gone.worktree as string, { recursive: true });
+    const listed = await f.handle("mac_git_worktree_list", { project_root: f.project }) as unknown as { data: { worktrees: { task_id: string; worktree: string }[] }; warnings: string[] };
+    assert.deepEqual(listed.data.worktrees.map(row => row.worktree), [fine.worktree]);
+    assert.equal(listed.warnings.length, 1); assert.match(listed.warnings[0]!, /task gone is missing/u); assert.ok(listed.warnings[0]!.includes(gone.worktree as string));
+    const args = { project_root: f.project, worktree: gone.worktree, task_id: "gone", idempotency_key: "remove-gone" };
+    f.approve("mac_git_worktree_remove", args); assert.equal(data(await f.handle("mac_git_worktree_remove", args)).removed, true);
+    const after = await f.handle("mac_git_worktree_list", { project_root: f.project }) as unknown as { warnings: string[] }; assert.deepEqual(after.warnings, []);
+  } finally { await f.close(); }
+});
+
 test("V2 provenance and all-task storage cannot be exposed through ordinary filesystem roots", async () => {
   const f = await setup(); try {
     for (const path of ["/", f.root, f.registry.stateRoot, join(f.registry.stateRoot, "nested"), f.registry.worktreeRoot]) {

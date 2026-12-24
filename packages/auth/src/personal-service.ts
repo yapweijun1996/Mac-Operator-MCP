@@ -25,6 +25,7 @@ import { enableConnectionDiagnostics } from "./connection-diagnostics.js";
 import { describeStartupFailure } from "./startup-diagnostics.js";
 import { AUDIT_PRUNE_MIN_EVENTS, AUDIT_RETAIN_EVENTS, createAuditCapacityMonitor } from "./audit-capacity-monitor.js";
 import { createDiskSpaceMonitor } from "./disk-space-monitor.js";
+import { createStuckReadRestart } from "./stuck-read-restart.js";
 import { createThreadpoolWatchdog } from "./threadpool-watchdog.js";
 import { buildR1TargetRules, r1FilesystemRoots } from "./r1-policy.js";
 import { assertO1Policy, assertG1Policy, assertW1Policy, buildO1TargetRules, buildG1TargetRules, buildW1TargetRules, w1FilesystemRoots, w1ProjectRoot } from "./w1-policy.js";
@@ -179,6 +180,7 @@ async function start(root: string) {
   // safe because audit appends and anchor publication are synchronous, so a timer cannot interrupt them. The child
   // processes exit when their IPC channel to this supervisor disconnects.
   const threadpool = createThreadpoolWatchdog({ onStarved: () => process.kill(process.pid, "SIGKILL") });
+  let stuckReads: ReturnType<typeof createStuckReadRestart> | undefined;
   try {
     diskSpace.start();
     threadpool.start();
@@ -342,10 +344,14 @@ async function start(root: string) {
     await server.listen();
     await approvalIssuerRuntime?.channel.listen();
     await chmod(join(data, "broker.sqlite"), 0o600);
+    const servingBroker = broker;
+    stuckReads = createStuckReadRestart({ stuck: () => servingBroker.stuckReads(), idle: () => servingBroker.idle(),
+      restart: () => process.kill(process.pid, "SIGKILL") });
+    stuckReads.start();
     console.log(`Personal ${config.grantProfile} supervisor running; capabilities: ${expectedTools.join(", ")}.`);
     await stopped;
   } finally {
-    diskSpace.stop(); auditCapacity?.stop(); threadpool.stop();
+    diskSpace.stop(); auditCapacity?.stop(); threadpool.stop(); stuckReads?.stop();
     try { browserApprovalController?.sessions.close(); } catch { failed = true; }
     stopping = true;
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");

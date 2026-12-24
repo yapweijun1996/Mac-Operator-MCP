@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, openSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Worker } from "node:worker_threads";
 import test from "node:test";
+import type { BrokerError } from "@mac-operator/contracts";
 import { BoundedWorkerExecutor } from "./worker-executor.js";
 
 test("bounded worker executor returns a structured result", async () => {
@@ -116,6 +122,41 @@ test("bounded worker executor releases cancelled capacity before accepting new w
   assert.equal(executor.activeCount(), 1);
   await waitFor(() => executor.activeCount() === 0, 2_000);
   assert.equal(await executor.run({ delayMs: 1 }, 1_000, () => false), "done");
+});
+
+test("read-only workers blocked in the kernel are replaced up to a limit and come back when they finish", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "worker-stuck-"));
+  const fifo = join(directory, "fifo");
+  execFileSync("/usr/bin/mkfifo", [fifo]);
+  // Opening a FIFO without a writer blocks inside the system call, like a dead mount or an unanswered macOS prompt.
+  const executor = new BoundedWorkerExecutor<{ block: boolean }, string>((command) => new Worker(command.block
+    ? `require("node:fs").openSync(${JSON.stringify(fifo)}, "r")`
+    : `require("node:worker_threads").parentPort.postMessage({ ok: true, value: "fine" })`, { eval: true }), 4, undefined, 50);
+  let writer: number | undefined;
+  try {
+    const stick = () => assert.rejects(executor.run({ block: true }, 300, () => false), (error: BrokerError) => error.errorClass === "TIMEOUT");
+    const free = async (active: number) => { for (let i = 0; i < 200 && executor.activeCount() !== active; i += 1) await new Promise((resolve) => setTimeout(resolve, 10)); assert.equal(executor.activeCount(), active); };
+    for (let round = 0; round < 4; round += 1) {
+      await Promise.all([stick(), stick(), stick(), stick()]);
+      await free(0);
+      assert.equal(await executor.run({ block: false }, 5_000, () => false), "fine");
+      await free(0);
+      assert.equal(executor.stuck(), round === 3);
+    }
+    await Promise.all([stick(), stick(), stick(), stick()]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(executor.activeCount(), 4, "no more than 16 stuck workers are replaced");
+    await assert.rejects(executor.run({ block: false }, 5_000, () => false), (error: BrokerError) => error.errorClass === "CONFLICT" && !error.retryable);
+    writer = openSync(fifo, constants.O_RDWR);
+    await free(0);
+    assert.equal(executor.stuck(), false);
+    assert.equal(await executor.run({ block: false }, 5_000, () => false), "fine");
+  } finally {
+    writer ??= openSync(fifo, constants.O_RDWR);
+    await executor.close();
+    closeSync(writer);
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test("worker environment can be reduced independently from the Broker environment", async () => {

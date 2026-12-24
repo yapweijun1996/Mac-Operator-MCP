@@ -58,7 +58,9 @@ export function createPersonalDevelopmentApprover(options: PersonalDevelopmentAp
     } else {
       if (!canonicalPath(operation.worktree) || operation.worktree === operation.projectRoot || !localGit && operation.taskId === undefined) return false;
       try {
-        const record = worktrees.require(operation.worktree, operation.projectRoot, principalId, operation.taskId);
+        const record = operation.tool === "mac_git_worktree_remove"
+          ? worktrees.requireForRemoval(operation.worktree, operation.projectRoot, principalId, operation.taskId)
+          : worktrees.require(operation.worktree, operation.projectRoot, principalId, operation.taskId);
         if (record.state !== "active" || record.owner !== principalId || record.projectRoot !== operation.projectRoot ||
             record.worktree !== operation.worktree || !ID.test(record.taskId)) return false;
       } catch { return false; }

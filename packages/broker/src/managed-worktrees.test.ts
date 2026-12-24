@@ -764,3 +764,62 @@ test("unresolved waits for an in-flight create or remove and still reports a rec
     assert.deepEqual(await f.registry.unresolved(f.project, "owner"), [{ taskId: "stuck", state: "pending" }]);
   } finally { gate = undefined; await f.cleanup(); }
 });
+
+test("one deleted worktree folder is named, leaves the others listed, and can be removed and created again", async () => {
+  const f = await worktreeFixture();
+  try {
+    const gone = (await f.create("gone")).record, fine = (await f.create("fine")).record;
+    await rm(gone.worktree, { recursive: true });
+    assert.deepEqual(f.registry.list(f.project, "owner").map((entry) => entry.taskId), ["fine"]);
+    assert.deepEqual(f.registry.missing(f.project, "owner"), [{ taskId: "gone", worktree: gone.worktree }]);
+    assert.deepEqual(f.registry.missing(f.project, "intruder"), []);
+    // Every other use still refuses it, with the way out in the message.
+    const refusal = brokerFailure("PRECONDITION_FAILED", /folder for task gone is missing.*mac_git_worktree_remove/u);
+    assert.throws(() => f.registry.require(gone.worktree, f.project, "owner"), refusal);
+    assert.throws(() => f.registry.resolveGitMetadata(gone.worktree), refusal);
+    await assert.rejects(f.create("gone"), refusal);
+    const remove = (owner: string, active = false) => f.registry.remove(f.project, gone.worktree, owner, "gone", control, authority, () => active, "rm-gone");
+    await assert.rejects(remove("intruder"), /not owned/u);
+    await assert.rejects(remove("owner", true), /active/u);
+    assert.deepEqual(await remove("owner"), { branchName: "codex/gone", branchDeleted: true });
+    assert.equal(existsSync(gone.gitDirectory), false);
+    assert.deepEqual(f.registry.missing(f.project, "owner"), []);
+    const again = await f.create("gone", { idempotencyKey: "key-gone-2" });
+    assert.equal(again.record.worktree, gone.worktree);
+    assert.deepEqual(f.registry.list(f.project, "owner").map((entry) => entry.taskId), ["fine", "gone"]);
+    assert.equal(f.registry.require(fine.worktree, f.project, "owner").taskId, "fine");
+  } finally { await f.cleanup(); }
+});
+
+test("a deleted worktree folder that Git already pruned is removable and keeps unmerged commits", async () => {
+  const f = await worktreeFixture();
+  try {
+    const { record } = await f.create();
+    await writeFile(join(record.worktree, "source.txt"), "unmerged\n");
+    git(record.worktree, ["commit", "-am", "Unmerged work"]);
+    await rm(record.worktree, { recursive: true });
+    git(f.project, ["worktree", "prune", "--expire", "now"]);
+    assert.equal(existsSync(record.gitDirectory), false);
+    const removal = await f.registry.remove(f.project, record.worktree, "owner", record.taskId, control, authority, () => false, "rm-1");
+    assert.equal(removal.branchDeleted, false);
+    assert.match(git(f.project, ["branch", "--list", "codex/task-1"]), /codex\/task-1/u);
+    assert.deepEqual(inventory(f).map((entry) => entry.state), ["removed"]);
+  } finally { await f.cleanup(); }
+});
+
+test("a replaced worktree folder or changed Git entry is never treated as a deleted folder", async () => {
+  const f = await worktreeFixture();
+  try {
+    const remove = (record: ManagedWorktreeRecord) => f.registry.remove(f.project, record.worktree, "owner", record.taskId, control, authority, () => false);
+    const linked = (await f.create("linked")).record;
+    await rm(linked.worktree, { recursive: true });
+    await symlink(join(f.root, "nowhere"), linked.worktree);
+    assert.deepEqual(f.registry.missing(f.project, "owner"), []);
+    await assert.rejects(remove(linked));
+    assert.throws(() => f.registry.list(f.project, "owner"));
+    await rm(linked.worktree);
+    await writeFile(join(linked.gitDirectory, "gitdir"), `${join(f.root, "elsewhere", ".git")}\n`);
+    await assert.rejects(remove(linked), /metadata changed/u);
+    assert.equal(existsSync(linked.gitDirectory), true);
+  } finally { await f.cleanup(); }
+});

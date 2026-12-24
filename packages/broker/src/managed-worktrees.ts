@@ -149,19 +149,41 @@ export class ManagedWorktrees {
     }
   }
 
+  /** The usable worktrees. One whose folder is gone is left out; missing() names it. */
   list(projectRoot: string, owner: string): readonly ManagedWorktreeRecord[] {
-    this.checkStorage();
-    return this.records.filter((entry) => entry.projectRoot === projectRoot && entry.owner === owner && entry.state === "active")
+    return this.activeRecords(projectRoot, owner).filter((entry) => !folderMissing(entry))
       .map((entry) => { this.verify(entry); return { ...entry }; });
   }
 
+  /** Active records whose folder was deleted outside these tools. Only remove() accepts them. */
+  missing(projectRoot: string, owner: string): readonly Pick<ManagedWorktreeRecord, "taskId" | "worktree">[] {
+    return this.activeRecords(projectRoot, owner).filter(folderMissing).map((entry) => ({ taskId: entry.taskId, worktree: entry.worktree }));
+  }
+
+  private activeRecords(projectRoot: string, owner: string): ManagedWorktreeRecord[] {
+    this.checkStorage();
+    return this.records.filter((entry) => entry.projectRoot === projectRoot && entry.owner === owner && entry.state === "active");
+  }
+
   require(worktree: string, projectRoot: string, owner: string, taskId?: string): ManagedWorktreeRecord {
+    const record = this.owned(worktree, projectRoot, owner, taskId);
+    this.verify(record);
+    return { ...record };
+  }
+
+  /** Like require(), but also accepts a record whose folder is gone, so that it can still be removed. */
+  requireForRemoval(worktree: string, projectRoot: string, owner: string, taskId?: string): ManagedWorktreeRecord {
+    const record = this.owned(worktree, projectRoot, owner, taskId);
+    if (folderMissing(record)) this.verifyMissing(record); else this.verify(record);
+    return { ...record };
+  }
+
+  private owned(worktree: string, projectRoot: string, owner: string, taskId?: string): ManagedWorktreeRecord {
     this.checkStorage();
     const record = this.records.find((entry) => entry.worktree === worktree && entry.projectRoot === projectRoot &&
       entry.owner === owner && entry.state === "active" && (taskId === undefined || entry.taskId === taskId));
     if (!record) throw new BrokerError("POLICY_DENIED", "Worktree is not owned by this project, principal and task");
-    this.verify(record);
-    return { ...record };
+    return record;
   }
 
   originalProject(worktree: string, owner: string): string | undefined {
@@ -280,13 +302,15 @@ export class ManagedWorktrees {
           branchNote: `Worktree was already removed; branch ${done.branchName} was left alone. Any remaining branch requires separate owner cleanup`
         } : {}) };
       }
-      const record = this.require(worktree, projectRoot, owner, taskId);
+      const record = this.requireForRemoval(worktree, projectRoot, owner, taskId);
+      const missing = folderMissing(record);
       if (worktree === projectRoot) throw new BrokerError("CONFLICT", "Worktree is the primary checkout and cannot be removed");
       if (hasActiveJob()) throw new BrokerError("CONFLICT", describeActiveJobs?.() ?? "Worktree has an active or unresolved job");
       assertAuthority();
-      await this.assertCleanForRemoval(worktree, control);
+      if (!missing) await this.assertCleanForRemoval(worktree, control);
       const before = await this.primarySnapshot(projectRoot, control);
-      this.verify(record);
+      if (folderMissing(record) !== missing) throw new BrokerError("CONFLICT", "Worktree folder appeared or disappeared during removal; try again", true);
+      if (missing) this.verifyMissing(record); else this.verify(record);
       assertAuthority();
       if (hasActiveJob()) throw new BrokerError("CONFLICT", "Worktree became active before removal");
       // require() returns a copy and a removed record can share this path, so mutate the live record itself.
@@ -294,7 +318,8 @@ export class ManagedWorktrees {
       stored.state = "removing";
       stored.removalKey = idempotencyKey;
       this.persist();
-      await this.git(projectRoot, ["worktree", "remove", "--", worktree], control);
+      // Git may have pruned its own entry already; then only the record is left to remove.
+      if (!missing || existsSync(record.gitDirectory)) await this.git(projectRoot, ["worktree", "remove", "--", worktree], control);
       if (existsSync(worktree) || existsSync(record.gitDirectory) || before !== await this.primarySnapshot(projectRoot, control)) {
         throw new BrokerError("VERIFICATION_FAILED", "Worktree removal readback failed");
       }
@@ -411,8 +436,23 @@ export class ManagedWorktrees {
     }
   }
 
+  /** Everything verify() can still prove without the folder: the project, the paths and Git's own entry if it is left. */
+  private verifyMissing(record: ManagedWorktreeRecord): void {
+    this.verifyProjectIdentity(record);
+    if (record.state !== "active" || dirname(record.worktree) !== this.worktreeRoot ||
+        dirname(record.gitDirectory) !== join(record.projectRoot, ".git", "worktrees") ||
+        (existsSync(record.gitDirectory) && (directoryIdentity(record.gitDirectory) !== record.gitIdentity ||
+          readBounded(join(record.gitDirectory, "gitdir"), 4096).trim() !== join(record.worktree, ".git")))) {
+      throw new BrokerError("POLICY_DENIED", "Managed worktree identity or metadata changed");
+    }
+  }
+
   private verify(record: ManagedWorktreeRecord): void {
     this.verifyProjectIdentity(record);
+    if (folderMissing(record)) {
+      throw new BrokerError("PRECONDITION_FAILED", `The worktree folder for task ${record.taskId} is missing. ` +
+        "Remove the worktree with mac_git_worktree_remove; the task can then be created again");
+    }
     const expectedHead = `ref: refs/heads/${record.branchName}`;
     const primaryMetadata = join(record.projectRoot, ".git");
     if (readBounded(join(primaryMetadata, "HEAD"), 4096).trim() === expectedHead) {
@@ -646,6 +686,11 @@ function sameProjectIdentity(current: string, stored: string): boolean {
     return parts.length === 7 ? [...parts.slice(0, 4), parts[6]].join(":") : identity;
   };
   return stable(current) === stable(stored);
+}
+
+/** Only a path that does not exist counts; a symlink or another replacement is not missing. */
+function folderMissing(record: ManagedWorktreeRecord): boolean {
+  return lstatSync(record.worktree, { throwIfNoEntry: false }) === undefined;
 }
 
 function directoryIdentity(path: string): string {

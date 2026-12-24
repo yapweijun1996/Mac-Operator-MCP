@@ -38,9 +38,14 @@ async function fixture(overrides: { developmentIssuer?: string; developmentKeyId
   const project = join(root, "project"); const worktree = join(root, "managed-worktree");
   await mkdir(project); await mkdir(worktree);
   // The issuer unit fixture supplies only the trusted provenance lookup; ManagedWorktrees has separate physical tests.
-  const provenance = { require(cwd: string, projectRoot: string, owner: string, taskId?: string): ManagedWorktreeRecord {
+  const lookup = (cwd: string, projectRoot: string, owner: string, taskId?: string): ManagedWorktreeRecord => {
     if (cwd !== worktree || projectRoot !== project || owner !== PRINCIPAL || taskId !== undefined && taskId !== "task-1") throw new Error("Unowned worktree");
     return { projectRoot: project, worktree, owner: PRINCIPAL, taskId: "task-1", state: "active" } as ManagedWorktreeRecord;
+  };
+  let missing = false;
+  const provenance = { requireForRemoval: lookup, require: (...args: Parameters<typeof lookup>) => {
+    if (missing) throw new Error("Worktree folder is missing");
+    return lookup(...args);
   } } as unknown as ManagedWorktrees;
   const options = { principalId: PRINCIPAL, runtime, socketPath, worktrees: provenance, developmentProjects: [project], taskProfiles: ["approved.test"], now: () => NOW };
   const operation = (tool = "mac_codex_run", requestId = "development-request-1"): DevelopmentOperation => ({
@@ -50,7 +55,7 @@ async function fixture(overrides: { developmentIssuer?: string; developmentKeyId
     expiresAtMs: NOW + 1_000_000, projectRoot: project,
     ...(["mac_git_worktree_create", "mac_git_branch_create"].includes(tool) ? {} : { worktree }), taskId: "task-1"
   });
-  return { root, store, runtime, socketPath, project, worktree, options, operation, auditBaseline: store.auditRows().length,
+  return { root, store, runtime, socketPath, project, worktree, loseFolder: () => { missing = true; }, options, operation, auditBaseline: store.auditRows().length,
     close: async () => { await runtime.close(); store.close(); await rm(root, { recursive: true, force: true }); } };
 }
 
@@ -127,6 +132,18 @@ test("execution, removal and Git need owned task worktrees while creation cannot
       assert.equal(await approve(withoutTask), false);
     }
     assert.equal(f.store.auditRows().length, f.auditBaseline);
+  } finally { await f.close(); }
+});
+
+test("a worktree whose folder is gone is approved for removal only", async () => {
+  const f = await fixture();
+  try {
+    f.loseFolder();
+    const approve = createPersonalDevelopmentApprover(f.options);
+    for (const tool of ["mac_codex_run", "mac_test_run", "mac_build_run", "mac_task_run", "mac_git_stage", "mac_git_commit", "mac_git_push"]) {
+      assert.equal(await approve(f.operation(tool)), false);
+    }
+    assert.equal(await approve(f.operation("mac_git_worktree_remove")), true);
   } finally { await f.close(); }
 });
 
