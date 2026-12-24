@@ -1,6 +1,6 @@
 # Mac-Operator-MCP Progress
 
-## Code review of auth, broker and edge: 11 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
+## Code review of auth, broker and edge: ALL 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
 
 | Commit | Change | Live since (+08) |
 |---|---|---|
@@ -35,9 +35,14 @@ the files it already changed, or names the ones it could not restore. Checked wi
 live tool was not exercised, because every write needs an owner approval. Full local suite: 2,456 passed, 19 skipped, 0 failed.
 The connector got 401 until 16:50:37, because its 300 s access token expired during the restart; it then refreshed by itself.
 
-Open, not started: the limit on hung reads misses reads that are still waiting, and blocks the
-tool until a restart once reached; one deleted worktree folder breaks the worktree list. The recovery of old jobs
-finished at the 16:22 start.
+`24e344d`, live since 17:02 (offline for about 9 s), closes the last three findings. Reads of one tool count from their start,
+so at most 4 run at once and others wait. Read-only workers blocked in the kernel are replaced (up to 16). When a limit is
+reached, the service logs `READS_STUCK` and restarts itself once idle, at the earliest 10 minutes after a start. A worktree
+folder deleted by hand gives a warning in the list and can be removed and created again. Full local suite: 2,467 passed, 19
+skipped, 0 failed. Workers blocked on a FIFO stood in for a dead mount in the tests. Not exercised: the automatic restart on the live
+service, and the worktree tools live, because the current profile does not enable them.
+
+The recovery of old jobs finished at the 16:22 start.
 
 ## Audit ledger full, every request refused: FIXED AND DEPLOYED — 2026-12-24
 
