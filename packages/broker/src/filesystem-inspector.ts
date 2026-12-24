@@ -226,6 +226,7 @@ interface NativeStorageVolume extends SafeStorageVolume {
 export interface FilesystemNativeAdapter {
   readonly nativeCanonicalWriteAuthorizationVersion?: number;
   readonly nativeSourceExecutablePreservationVersion?: number;
+  readonly nativeFilePermissionPreservationVersion?: number;
   statPathWithinRoot(rootPath: string, targetPath: string, followSymlink: boolean): unknown;
   statStorageVolumeWithinRoot(rootPath: string): unknown;
   listDirectoryWithinRoot(
@@ -259,7 +260,8 @@ export interface FilesystemNativeAdapter {
     expectedInode: string,
     temporaryName: string,
     authorizeCanonicalPath: (path: string) => void,
-    preserveExecutable?: boolean
+    preserveExecutable?: boolean,
+    preservePermissions?: boolean
   ): unknown;
   unlinkFileWithinRoot(
     rootPath: string,
@@ -1203,7 +1205,8 @@ export class FilesystemInspector {
     temporaryName: string,
     expectedIdentity?: FilesystemIdentityPrecondition,
     beforeMutation?: () => void,
-    preserveExecutable = false
+    /** What a replaced file keeps. "none" gives every written file mode 0600, which private configuration relies on. */
+    keep: "none" | "owner_execute" | "permissions" = "none"
   ): {
     path: string;
     bytesWritten: number;
@@ -1217,8 +1220,11 @@ export class FilesystemInspector {
     if (this.native.nativeCanonicalWriteAuthorizationVersion !== 1) {
       throw new BrokerError("POLICY_DENIED", "Filesystem canonical write authorization is unavailable");
     }
-    if (preserveExecutable && this.native.nativeSourceExecutablePreservationVersion !== 1) {
+    if (keep === "owner_execute" && this.native.nativeSourceExecutablePreservationVersion !== 1) {
       throw new BrokerError("POLICY_DENIED", "Source executable preservation is unavailable");
+    }
+    if (keep === "permissions" && this.native.nativeFilePermissionPreservationVersion !== 1) {
+      throw new BrokerError("POLICY_DENIED", "File permission preservation is unavailable; rebuild the native adapter");
     }
     assertSourceWritePathAllowed(plan.requestedPath);
     assertContentDoesNotContainSecrets(content);
@@ -1270,7 +1276,7 @@ export class FilesystemInspector {
             throw new BrokerError("POLICY_DENIED", "Filesystem write target is inside a denied zone", false, "DENIED_ZONE");
           }
         },
-        ...(preserveExecutable ? [true] : [])
+        ...(keep === "none" ? [] : [keep === "owner_execute", keep === "permissions"])
       );
     } catch {
       throw new BrokerError("POLICY_DENIED", "Filesystem write target escaped its authorized root or changed during the write");

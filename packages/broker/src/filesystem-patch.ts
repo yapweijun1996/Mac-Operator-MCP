@@ -143,7 +143,8 @@ export function applyFilesystemPatch(
         file.originalDigest === null,
         temporaryNameFactory(),
         file.originalIdentity,
-        beforeMutation
+        beforeMutation,
+        "permissions"
       );
       applied.push({ file, identity: { device: write.device, inode: write.inode } });
     }
@@ -323,7 +324,8 @@ function rollbackApplied(
           false,
           temporaryNameFactory(),
           { present: true, device: identity.device, inode: identity.inode },
-          beforeMutation
+          beforeMutation,
+          "permissions"
         );
       }
     } catch {

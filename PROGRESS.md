@@ -21,7 +21,10 @@ Measured on a copy of the live ledger (101,299 events): one append went from 46 
 Rollback: `0eb2945` changes no stored data. The first automatic pruning ran at the 16:05 start, so a release older than
 `dd354bc` refuses this ledger; going back that far needs the backup taken before that start and loses everything recorded since.
 
-Open, not started: replacing a file drops its permission bits; a patch over several files can stop half applied; terminal
+Fixed, not deployed: replacing a file no longer drops its permission bits. This changes the native addon, so its deployment
+must also run `npm run build:native --workspace @mac-operator/broker`.
+
+Open, not started: a patch over several files can stop half applied; terminal
 sessions whose final save fails keep their slots; the limit on hung reads misses reads that are still waiting, and blocks the
 tool until a restart once reached; one deleted worktree folder breaks the worktree list. 11 old jobs are left for recovery at
 the next restart.

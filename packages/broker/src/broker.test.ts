@@ -4965,6 +4965,48 @@ test("mac_write_file_atomic requires a bound approval and verifies atomic readba
   }
 });
 
+test("mac_write_file_atomic keeps the permission bits of a file it replaces", { skip: process.platform !== "darwin" }, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mac-operator-broker-write-mode-"));
+  const path = join(directory, "run.sh");
+  const store = new BrokerStore(join(directory, "broker.sqlite"));
+  const key = randomBytes(32);
+  const root = { rootId: "test-root", path: directory, metadata: true, contentRead: true, write: true, denyRelativePaths: [] } as const;
+  const basePolicy = createDefaultPolicy("edge-1", true, ["mac.files.write"], ["edge-key-1"], [root]);
+  const writeTool = basePolicy.tools.get("mac_write_file_atomic");
+  assert.ok(writeTool);
+  const policy = { ...basePolicy, tools: new Map(basePolicy.tools).set("mac_write_file_atomic", { ...writeTool, enabled: true }) };
+  const broker = new Broker({ store, policy, edgeAuthenticationKeys: testKeyring(key), now: () => NOW });
+  try {
+    await writeFile(path, "before");
+    await chmod(path, 0o755);
+    const argumentsValue = { path, content: "after", idempotency_key: "write-mode-1", encoding: "utf8", create_only: false };
+    store.issueApproval({
+      approvalId: "approval:write-mode",
+      approverPrincipalId: "operator-1",
+      requestingPrincipalId: "principal-1",
+      tool: "mac_write_file_atomic",
+      contractVersion: "0.1",
+      targetKind: "path",
+      targetRef: "path:test-root",
+      payloadDigest: sha256(canonicalJson(argumentsValue)),
+      policyVersion: "policy-0.1",
+      approvalClass: "trusted_write",
+      unattended: false,
+      issuedAtMs: NOW - 1_000,
+      expiresAtMs: NOW + 1_000
+    });
+    const response = await broker.handle(signRequest(unsigned({
+      requestId: "write-mode-request", nonce: "write-mode-nonce", tool: "mac_write_file_atomic", arguments: argumentsValue
+    }, ["mac.files.write"]), key));
+    assert.equal(response.ok, true, JSON.stringify(response));
+    assert.equal(await readFile(path, "utf8"), "after");
+    assert.equal((await lstat(path)).mode & 0o7777, 0o755);
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a reused mac_write_file_atomic idempotency key names the Job that holds it", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mac-operator-broker-write-key-held-"));
   const store = new BrokerStore(join(directory, "broker.sqlite"));

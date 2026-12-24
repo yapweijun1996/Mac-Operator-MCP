@@ -2473,10 +2473,35 @@ napi_value CreateDirectoryWithinRoot(napi_env env, napi_callback_info info) {
   return result;
 }
 
+// Gives the replacement of a file the read, write and execute bits of that file. Set-id and sticky bits are never carried
+// over. A replacement must not grant access that the old file did not, so group and other bits are dropped when the old file
+// had an extended ACL, which is not copied, or a group that the new file cannot get.
+bool KeepFilePermissions(int parent_descriptor, const char* base_name, const struct stat& existing, int temporary_descriptor) {
+  bool shared = false;
+  const int source = openat(parent_descriptor, base_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (source >= 0) {
+    struct stat source_stat;
+    struct stat temporary_stat;
+    if (fstat(source, &source_stat) == 0 && fstat(temporary_descriptor, &temporary_stat) == 0 &&
+        source_stat.st_dev == existing.st_dev && source_stat.st_ino == existing.st_ino) {
+      errno = 0;
+      acl_t acl = acl_get_fd_np(source, ACL_TYPE_EXTENDED);
+      acl_entry_t entry;
+      const bool has_acl = acl != nullptr ? acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0
+          : errno != ENOENT && errno != ENOTSUP;
+      if (acl != nullptr) acl_free(acl);
+      shared = !has_acl && (temporary_stat.st_gid == existing.st_gid || fchown(temporary_descriptor, -1, existing.st_gid) == 0);
+    }
+    close(source);
+  }
+  // The owner must be able to read the file, because the write is verified by reading it back.
+  return fchmod(temporary_descriptor, (existing.st_mode & (shared ? 0777 : 0700)) | S_IRUSR) == 0;
+}
+
 napi_value WriteFileAtomicWithinRoot(napi_env env, napi_callback_info info) {
-  size_t argc = 10;
-  napi_value args[10];
-  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || (argc != 9 && argc != 10)) {
+  size_t argc = 11;
+  napi_value args[11];
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc < 9 || argc > 11) {
     napi_throw_type_error(env, nullptr, "writeFileAtomicWithinRoot requires root, target, content, createOnly, expectedPresent, expectedDevice, expectedInode, temporaryName, and authorizer");
     return nullptr;
   }
@@ -2488,6 +2513,7 @@ napi_value WriteFileAtomicWithinRoot(napi_env env, napi_callback_info info) {
   char temporary_name[128];
   bool create_only = false;
   bool preserve_executable = false;
+  bool preserve_permissions = false;
   bool expected_present = false;
   bool is_buffer = false;
   napi_valuetype authorizer_type;
@@ -2495,7 +2521,8 @@ napi_value WriteFileAtomicWithinRoot(napi_env env, napi_callback_info info) {
       !ReadString(env, args[1], requested_target, sizeof(requested_target)) ||
       napi_is_buffer(env, args[2], &is_buffer) != napi_ok || !is_buffer ||
       napi_get_value_bool(env, args[3], &create_only) != napi_ok ||
-      (argc == 10 && napi_get_value_bool(env, args[9], &preserve_executable) != napi_ok) ||
+      (argc >= 10 && napi_get_value_bool(env, args[9], &preserve_executable) != napi_ok) ||
+      (argc == 11 && napi_get_value_bool(env, args[10], &preserve_permissions) != napi_ok) ||
       napi_get_value_bool(env, args[4], &expected_present) != napi_ok ||
       !ReadComponent(env, args[5], expected_device, sizeof(expected_device)) ||
       !ReadComponent(env, args[6], expected_inode, sizeof(expected_inode)) ||
@@ -2669,6 +2696,14 @@ napi_value WriteFileAtomicWithinRoot(napi_env env, napi_callback_info info) {
     close(parent_descriptor);
     close(root_descriptor);
     ThrowSystemError(env, "Source executable permissions could not be preserved");
+    return nullptr;
+  }
+  if (preserve_permissions && existing && !KeepFilePermissions(parent_descriptor, base_name, existing_stat, temporary_descriptor)) {
+    close(temporary_descriptor);
+    unlinkat(parent_descriptor, temporary_name, 0);
+    close(parent_descriptor);
+    close(root_descriptor);
+    ThrowSystemError(env, "File permissions could not be preserved");
     return nullptr;
   }
   MaybeInjectWriteCrash("after_temp_write");
@@ -3985,6 +4020,7 @@ napi_value Initialize(napi_env env, napi_value exports) {
   napi_set_named_property(env, exports, "nativeArch", native_arch);
   SetNumber(env, exports, "nativeCanonicalWriteAuthorizationVersion", 1);
   SetNumber(env, exports, "nativeSourceExecutablePreservationVersion", 1);
+  SetNumber(env, exports, "nativeFilePermissionPreservationVersion", 1);
   napi_create_function(env, "sha256Utf8", NAPI_AUTO_LENGTH, Sha256Utf8, nullptr, &function);
   napi_set_named_property(env, exports, "sha256Utf8", function);
   napi_create_function(env, "getPeerCredentials", NAPI_AUTO_LENGTH, GetPeerCredentials, nullptr, &function);

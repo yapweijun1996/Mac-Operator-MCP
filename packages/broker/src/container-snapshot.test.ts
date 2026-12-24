@@ -164,7 +164,7 @@ test("source execution preservation fails closed on an older native adapter", { 
     const inspector = new FilesystemInspector([{ rootId: "source", path: root, metadata: true, contentRead: true,
       write: true, denyRelativePaths: [] }], older);
     assert.throws(() => inspector.writePlanned(inspector.planPath(join(root, "run.sh"), "write"), Buffer.from("after"),
-      undefined, false, ".mac-operator-write-test", undefined, undefined, true), /preservation is unavailable/u);
+      undefined, false, ".mac-operator-write-test", undefined, undefined, "owner_execute"), /preservation is unavailable/u);
     assert.equal(readFileSync(join(root, "run.sh"), "utf8"), "before");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

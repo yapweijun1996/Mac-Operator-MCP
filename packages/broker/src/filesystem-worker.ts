@@ -123,7 +123,8 @@ try {
       command.createOnly,
       command.tempName,
       undefined,
-      () => awaitPreMutationAuthority(command.preMutationGate, (message) => parentPort!.postMessage(message))
+      () => awaitPreMutationAuthority(command.preMutationGate, (message) => parentPort!.postMessage(message)),
+      "permissions"
     );
     value = {
       operation: "write",

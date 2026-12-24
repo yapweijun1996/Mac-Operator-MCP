@@ -233,7 +233,7 @@ export function importWorkspaceChanges(snapshot: ContainerSnapshot, output: read
     hooks.beforeWrite?.();
     hooks.onWriteIntent?.(file.path);
     inspector.writePlanned(inspector.planPath(join(snapshot.root, file.path), "write"), file.content,
-      before?.sha256, before === undefined, `.mac-operator-write-${randomBytes(16).toString("hex")}`, undefined, hooks.beforeWrite, true);
+      before?.sha256, before === undefined, `.mac-operator-write-${randomBytes(16).toString("hex")}`, undefined, hooks.beforeWrite, "owner_execute");
     hooks.onChangedPath?.(file.path);
   }
   return changed.map(file => file.path);

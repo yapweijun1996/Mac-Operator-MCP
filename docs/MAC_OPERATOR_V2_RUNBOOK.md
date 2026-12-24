@@ -407,10 +407,22 @@ files begin nonexecutable. Special permission bits are never transferred.
 
 Host imports preserve only the existing host file's owner-execution bit during
 atomic replacement. Guest permissions cannot add execution to a new or previously
-nonexecutable host file. Other write APIs retain their existing mode behavior.
-The native addon must advertise `nativeSourceExecutablePreservationVersion: 1`;
+nonexecutable host file. The native addon must advertise `nativeSourceExecutablePreservationVersion: 1`;
 rebuild it with the matching release. Older addons deny the import rather than
 silently dropping execution permission. There is no persistent-format migration.
 Deploy or roll back source and native artifacts together through the existing
 acceptance workflow. Filesystem-fixture tests do not replace live image/Engine,
 readonly enforcement or registered-profile acceptance evidence.
+
+## File permissions of the write tools
+
+`mac_write_file_atomic` and `mac_apply_patch` keep the read, write and execute
+bits of a file they replace. New files get `0600`. Set-id and sticky bits are
+dropped. Group and other bits are dropped too when the old file had an extended
+ACL, which is not copied, or a group the owner cannot assign. Files that the
+Broker manages itself, such as LaunchAgent plists, are still written as `0600`.
+
+This needs `nativeFilePermissionPreservationVersion: 1`. With an older addon
+both tools deny every write, so run
+`npm run build:native --workspace @mac-operator/broker` in the deployment that
+first contains this change; `tsc` alone does not rebuild the addon.
