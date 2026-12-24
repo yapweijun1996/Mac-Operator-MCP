@@ -3011,18 +3011,23 @@ test("verified no-fork recovery clears host quarantine without blocking guest Jo
       evidence: { jobId: unknown.jobId, pid: processMetadata.pid },
       timestampMs: 4
     });
-    store.appendAudit({
-      requestId: recoveryRequestId,
-      principalId: "principal-1",
-      tool: "internal_task_process_recovery",
-      eventType: "completion",
-      decision: "allow",
-      resultClass: "PROCESS_ABSENT",
-      targetRef: `job:${unknown.jobId}`,
-      policyVersion: unknown.policyVersion,
-      evidence: { jobId: unknown.jobId, pid: processMetadata.pid },
-      timestampMs: 5
-    });
+    const complete = (resultClass: string): void => {
+      store.appendAudit({
+        requestId: recoveryRequestId,
+        principalId: "principal-1",
+        tool: "internal_task_process_recovery",
+        eventType: "completion",
+        decision: "allow",
+        resultClass,
+        targetRef: `job:${unknown.jobId}`,
+        policyVersion: unknown.policyVersion,
+        evidence: { jobId: unknown.jobId, pid: processMetadata.pid },
+        timestampMs: 5
+      });
+    };
+    complete("PROCESS_EXIT_UNPROVEN");
+    assert.equal(store.hasUnresolvedHostTaskExecution(), true, "an unproven exit settles the retry, not the quarantine");
+    complete("PROCESS_ABSENT");
     assert.equal(store.hasUnresolvedHostTaskExecution(), false);
 
     store.createJob(jobInput("job:quarantine-guest", "quarantine-guest"));

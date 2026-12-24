@@ -3521,6 +3521,11 @@ this does not claim persistent installation or signing provenance.
   absent, and identity-mismatch outcomes remain terminal. Physical-host probe
   and regression coverage verify unknown-then-drained recovery. Evidence:
   `evidence/2026-09-15-process-recovery-retry.md`.
+- Process-recovery follow-up (2026-12-24): when every recorded process is gone
+  and the process group is empty, but absence is not proven, recovery records
+  the final outcome `PROCESS_EXIT_UNPROVEN`. The Job stays `unknown` and the
+  host quarantine stays closed. Recovery takes untried Jobs first, newest
+  first, skips final outcomes and does not repeat an unchanged one.
 - MOP-071 write-recovery clarification: source revision `2fadf8a` retries a
   prior `TEMPORARY_CLEANUP_SKIPPED` observation using only the persisted root,
   target, and exact temporary name. Root, symlink, and device/inode checks gate

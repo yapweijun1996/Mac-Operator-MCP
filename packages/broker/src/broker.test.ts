@@ -329,6 +329,48 @@ test("restarted Broker recovers an exact task process identity without resolving
   }
 });
 
+test("restart recovery reaches every leftover process once, newest first, and stops repeating settled ones", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "mac-operator-task-process-recovery-order-"));
+  const databasePath = join(directory, "broker.sqlite");
+  const nowMs = Date.now() - 10_000;
+  let store = new BrokerStore(databasePath);
+  let broker: Broker | undefined;
+  try {
+    for (let index = 1; index <= 5; index += 1) {
+      const jobId = `job:leftover-${index}`, at = nowMs + index * 10;
+      const lease = { ownerId: "broker:recovery-order", token: `lease:recovery-order-${index}`, expiresAtMs: at + 30_000 };
+      store.createJob({ jobId, ownerPrincipalId: "principal-1", ownerSessionId: "session-1", tool: "mac_terminal_exec", targetRef: "host:owner-terminal",
+        policyVersion: "policy-0.1", payloadDigest: "a".repeat(64), idempotencyKey: `leftover-${index}`, createdAtMs: at });
+      const started = store.startJob(jobId, "principal-1", 0, at + 1, lease);
+      store.recordJobProcessOwnership(jobId, "principal-1", started.revision,
+        { pid: 20_000 + index, processGroupId: 20_000 + index, startTimeMicros: 123456, recordedAtMs: at + 2, descendants: [] }, lease, at + 2);
+    }
+    store.close();
+    store = new BrokerStore(databasePath);
+    const tried: number[] = [];
+    // The newest process cannot be observed; every other one is gone without proof that nothing escaped.
+    const recoverySupervisor = { recoverOwnedProcess: async ({ identity }: { identity: { pid: number; processGroupId: number } }) => {
+      tried.push(identity.pid - 20_000);
+      return { outcome: identity.pid === 20_005 ? "unknown" : "exited_unproven", processId: identity.pid, processGroupId: identity.processGroupId, terminationObserved: false };
+    } } as unknown as ProcessSupervisor;
+    broker = new Broker({ store, policy: createDefaultPolicy("edge-1", true, ["mac.control.read"]), edgeAuthenticationKeys: testKeyring(randomBytes(32)),
+      processSupervisor: recoverySupervisor, now: () => nowMs + 100 });
+    const attempt = async (): Promise<number[]> => { tried.length = 0; await broker!.reconcileRestartedTaskProcesses(2); return [...tried]; };
+    assert.deepEqual(await attempt(), [5, 4]);
+    assert.deepEqual(await attempt(), [3, 2]);
+    assert.deepEqual(await attempt(), [1, 5]);
+    const events = store.auditRows().length;
+    assert.deepEqual(await attempt(), [5], "only an uncertain outcome is tried again");
+    assert.equal(store.auditRows().length, events, "an unchanged outcome is not recorded again");
+    assert.equal(store.auditEventResult("job-process-recovery-job:leftover-4-3", "completion"), "PROCESS_EXIT_UNPROVEN");
+    assert.equal(store.ownedJob("job:leftover-4", "principal-1")?.state, "unknown");
+  } finally {
+    await broker?.close().catch(() => undefined);
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("restarted Broker retries an observer-unknown process recovery on a later startup", async () => {
   const directory = await mkdtemp(join(tmpdir(), "mac-operator-task-process-recovery-retry-"));
   const databasePath = join(directory, "broker.sqlite");

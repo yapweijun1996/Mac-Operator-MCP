@@ -832,22 +832,9 @@ export class Broker {
         continue;
       }
       const targetRef = `job:${job.jobId}`;
+      // The store returns only Jobs without a final outcome. An observer failure is retried on a later startup using the
+      // same persisted PID/start-time identity; never promote the Job and never issue a fresh task execution request.
       const priorCompletion = this.options.store.auditEventResult(auditRequestId, "completion");
-      if (priorCompletion !== undefined) {
-        if (priorCompletion === "PROCESS_DRAINED") drained += 1;
-        else if (priorCompletion === "PROCESS_ABSENT") absent += 1;
-        else if (priorCompletion === "PROCESS_IDENTITY_MISMATCH") identityMismatch += 1;
-        // A recovery observer failure is not terminal. Retry on a later
-        // startup using the same persisted PID/start-time identity; never
-        // promote the Job and never issue a fresh task execution request.
-        if (priorCompletion === "PROCESS_RECOVERY_UNKNOWN") {
-          // Continue below and record the fresh observation only.
-        } else {
-          if (priorCompletion !== "PROCESS_DRAINED" && priorCompletion !== "PROCESS_ABSENT" &&
-              priorCompletion !== "PROCESS_IDENTITY_MISMATCH") unknown += 1;
-          continue;
-        }
-      }
       if (!this.options.store.auditEventExists(auditRequestId, "intent")) {
         this.options.store.appendAudit({
           requestId: auditRequestId,
@@ -862,7 +849,7 @@ export class Broker {
           timestampMs: this.now()
         });
       }
-      let outcome: "PROCESS_DRAINED" | "PROCESS_ABSENT" | "PROCESS_IDENTITY_MISMATCH" | "PROCESS_RECOVERY_UNKNOWN";
+      let outcome: "PROCESS_DRAINED" | "PROCESS_ABSENT" | "PROCESS_IDENTITY_MISMATCH" | "PROCESS_EXIT_UNPROVEN" | "PROCESS_RECOVERY_UNKNOWN";
       try {
         const result = await this.processSupervisor.recoverOwnedProcess({
           identity: {
@@ -878,7 +865,8 @@ export class Broker {
         }, 5_000);
         outcome = result.outcome === "drained" ? "PROCESS_DRAINED" :
           result.outcome === "absent" ? "PROCESS_ABSENT" :
-            result.outcome === "identity_mismatch" ? "PROCESS_IDENTITY_MISMATCH" : "PROCESS_RECOVERY_UNKNOWN";
+            result.outcome === "identity_mismatch" ? "PROCESS_IDENTITY_MISMATCH" :
+              result.outcome === "exited_unproven" ? "PROCESS_EXIT_UNPROVEN" : "PROCESS_RECOVERY_UNKNOWN";
       } catch {
         outcome = "PROCESS_RECOVERY_UNKNOWN";
       }
@@ -886,6 +874,8 @@ export class Broker {
       else if (outcome === "PROCESS_ABSENT") absent += 1;
       else if (outcome === "PROCESS_IDENTITY_MISMATCH") identityMismatch += 1;
       else unknown += 1;
+      // Only a changed outcome is new evidence; repeating it would add one event per Job to the ledger at every start.
+      if (outcome === priorCompletion) continue;
       this.options.store.appendAudit({
         requestId: auditRequestId,
         principalId: job.ownerPrincipalId,

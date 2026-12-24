@@ -200,7 +200,11 @@ export interface ProcessOwnershipSnapshot {
   ownershipProof?: "sandbox-exec-no-fork-v1";
 }
 
-export type ProcessRecoveryOutcome = "drained" | "absent" | "identity_mismatch" | "unknown";
+/**
+ * `exited_unproven`: every recorded process is gone and the original process group is empty, but a descendant that was
+ * never recorded may have escaped. Asking again cannot change this. `unknown` may still change on a later attempt.
+ */
+export type ProcessRecoveryOutcome = "drained" | "absent" | "identity_mismatch" | "exited_unproven" | "unknown";
 
 export interface ProcessRecoveryResult {
   outcome: ProcessRecoveryOutcome;
@@ -741,26 +745,26 @@ export class ProcessSupervisor {
           terminationObserved: descendantRecovery
         };
       }
-      if (snapshot.ownershipProof === "sandbox-exec-no-fork-v1" && snapshot.descendants.length === 0) {
+      const groupAlive = processGroupAlive(identity.processGroupId);
+      if (!groupAlive && snapshot.ownershipProof === "sandbox-exec-no-fork-v1" && snapshot.descendants.length === 0) {
         // The proof is bound to a Broker-validated single-process sandbox.
         // With no fork-capable descendant and no surviving detached group,
         // the dead root is the complete task boundary and absence is proven.
-        if (!processGroupAlive(identity.processGroupId)) {
-          return {
-            outcome: "absent",
-            processId: identity.pid,
-            processGroupId: identity.processGroupId,
-            terminationObserved: true
-          };
-        }
+        return {
+          outcome: "absent",
+          processId: identity.pid,
+          processGroupId: identity.processGroupId,
+          terminationObserved: true
+        };
       }
       return {
         // A dead root and an empty current group still cannot prove that no
         // descendant was created after the last persisted observation and
         // escaped to another process group. The prior snapshot is evidence of
         // ownership, not a complete post-exit process census, so recovery must
-        // remain unresolved instead of publishing absence.
-        outcome: "unknown",
+        // remain unresolved instead of publishing absence. With an empty
+        // group no recorded identity is left to observe, so it is also final.
+        outcome: groupAlive ? "unknown" : "exited_unproven",
         processId: identity.pid,
         processGroupId: identity.processGroupId,
         terminationObserved: false

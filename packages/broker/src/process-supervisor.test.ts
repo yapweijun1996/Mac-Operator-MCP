@@ -1481,7 +1481,7 @@ test("process supervisor keeps an empty snapshot unresolved after root exit", as
     process.kill(snapshot!.identity.pid, "SIGKILL");
     await running;
     const recovered = await supervisor.recoverOwnedProcess(snapshot!, 250);
-    assert.equal(recovered.outcome, "unknown");
+    assert.equal(recovered.outcome, "exited_unproven");
     assert.equal(recovered.terminationObserved, false);
   } finally {
     await running;
@@ -1562,7 +1562,7 @@ test("process supervisor recovers a persisted detached descendant after root exi
     // A concurrent Edge/process fixture may reuse the dead root PID while
     // the detached child is being recovered. The safe result is UNKNOWN in
     // that case; never turn observer uncertainty into a false drained claim.
-    assert.ok(recovered.outcome === "drained" || recovered.outcome === "unknown");
+    assert.ok(["drained", "exited_unproven", "unknown"].includes(recovered.outcome));
     assert.equal(recovered.terminationObserved, recovered.outcome === "drained");
   } finally {
     await supervisor.close();
@@ -1608,7 +1608,7 @@ test("process supervisor keeps a dead root unresolved after persisted descendant
     process.kill(snapshot!.identity.pid, "SIGKILL");
     await running;
     const recovered = await supervisor.recoverOwnedProcess(snapshot!, 250);
-    assert.equal(recovered.outcome, "unknown");
+    assert.equal(recovered.outcome, "exited_unproven");
     assert.equal(recovered.terminationObserved, false);
   } finally {
     await running;

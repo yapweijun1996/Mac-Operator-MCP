@@ -58,6 +58,10 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 - Better: warn from 80% in the log and to the owner, and repeat it more often near the limit. Status: **Fixed**. The warning exists (`AUDIT_LEDGER_NEARLY_FULL`), and the personal service deletes events older than the newest 100,000 (`AUDIT_LEDGER_PRUNED`).
 - Before deleting from a ledger, list everything that reads old rows. Here startup checks, restart recovery and project pins did; deleting by age alone would have stopped the service from starting.
 
+### 3.5 A bounded retry list must let finished items leave
+- Seen: every restart retried the same oldest 100 `unknown` jobs, wrote 100 more audit events, and never reached the 110 newer ones. Their result could never change: the processes were gone, but nothing could prove that no child had escaped.
+- Better: give "settled, but not proven" its own final result (`PROCESS_EXIT_UNPROVEN`), retry only results that can still change, take untried and newest items first, and record only a changed result. Status: **Fixed** for host task processes.
+
 ## 4. Operating a real machine through MCP
 
 ### 4.1 UI automation needs the target to be frontmost

@@ -2962,17 +2962,30 @@ export class BrokerStore {
     });
   }
 
-  /** Return unresolved host task Jobs with a persisted process identity. */
+  /**
+   * Unresolved host task Jobs with a persisted process identity whose restart recovery has no final outcome yet. Jobs
+   * that were never tried come first, newest first: only their processes can still be running, and older Jobs that
+   * stay unknown must not use up the limit.
+   */
   unresolvedTaskProcessJobs(limit = 100): BrokerJob[] {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) throw malformedJob();
     const rows = this.database.prepare(`
-      SELECT * FROM jobs
-      WHERE tool IN ('mac_task_run', 'mac_test_run', 'mac_build_run', 'mac_codex_run', 'mac_terminal_exec', 'mac_terminal_session')
-        AND state = 'unknown'
-        AND guest_metadata_json = ''
-        AND container_metadata_json = ''
-        AND process_metadata_json <> ''
-      ORDER BY created_at_ms, job_id
+      WITH candidates AS (
+        SELECT jobs.*, (
+          SELECT recovery.result_class FROM audit_events AS recovery
+          WHERE recovery.request_id = 'job-process-recovery-' || jobs.job_id || '-' || jobs.revision AND recovery.event_type = 'completion'
+          ORDER BY recovery.sequence DESC LIMIT 1
+        ) AS recovery_result
+        FROM jobs
+        WHERE tool IN ('mac_task_run', 'mac_test_run', 'mac_build_run', 'mac_codex_run', 'mac_terminal_exec', 'mac_terminal_session')
+          AND state = 'unknown'
+          AND guest_metadata_json = ''
+          AND container_metadata_json = ''
+          AND process_metadata_json <> ''
+      )
+      SELECT * FROM candidates
+      WHERE recovery_result IS NULL OR recovery_result = 'PROCESS_RECOVERY_UNKNOWN'
+      ORDER BY recovery_result IS NOT NULL, created_at_ms DESC, job_id
       LIMIT ?
     `).all(limit) as unknown as JobRow[];
     return rows.map(mapJob);
