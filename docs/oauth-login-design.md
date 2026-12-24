@@ -140,12 +140,30 @@ is rejected. Do not use permissive credentialed CORS.
 
 Use no-store responses, restrictive CSP, frame protection, escaped client
 metadata, and same-origin validated return paths. Never trust Host headers to
-construct redirects. The single-owner implementation limits login attempts to
-ten per minute globally, two concurrent password computations, and all requests
-to 300 per minute. Each record category is capped at 1,000; bodies at 8 KiB.
-Proxy trust is disabled so forwarded addresses cannot bypass limits. Global
-limits can temporarily deny the owner access under attack; the deployment
-requires perimeter rate limits. No permanent account lockout is used.
+construct redirects.
+
+Limits are counted per client network, so one visitor cannot use up the budget
+of the owner or the Edge (`packages/auth/src/abuse-limits.ts`):
+
+- The network is Cloudflare's `CF-Connecting-IP`, read only when the peer is
+  loopback, with IPv6 grouped by /64. `X-Forwarded-For` is never read and proxy
+  trust stays disabled. Without that header all callers share one bucket.
+- 300 requests per minute per network, 6,000 in total. `/oauth/status` with the
+  Edge credential is answered before this limit.
+- Ten login attempts per minute per network, then a lockout of 2, 5 and 10
+  minutes. The main and terminal logins share the counters.
+- Failed logins from unknown browsers share 100 failures per hour, which bounds
+  guessing from many addresses. During such an attack a new browser may have to
+  wait up to an hour.
+- A successful login sets `__Host-mac-known-browser` for 180 days. That browser
+  has its own attempt counter, is exempt from the shared hourly budget, and has
+  one reserved password slot (two for others, three in total). The marker grants
+  no access, and a password reset invalidates it.
+
+Each record category is capped at 1,000; bodies at 8 KiB. When login pages fill
+a category, the oldest ones that nobody logged in to are dropped. No permanent
+account lockout is used. Perimeter rate limits are still advisable against
+traffic from many addresses.
 
 Audit outcomes and opaque IDs only. Redact passwords, cookies, bearer tokens,
 codes, authorization URLs, and request bodies from application and proxy logs.

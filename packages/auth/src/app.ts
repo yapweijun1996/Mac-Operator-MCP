@@ -4,7 +4,8 @@ import OAuth2Server from "@node-oauth/oauth2-server";
 import { exportJWK } from "jose";
 import { z } from "zod";
 import { configSchema, ownerTerminalAuthConfig, OAUTH_SCOPES, scopesForGrantProfile, type AuthConfig } from "./contracts.js";
-import { AuthStore, type GrantRevocationListener } from "./store.js";
+import { AuthStore, AuthStoreBusyError, type GrantRevocationListener } from "./store.js";
+import { clientNetwork, KNOWN_BROWSER_MS, KnownBrowsers, LoginGuard, RequestLimiter, type LoginSource } from "./abuse-limits.js";
 import { AuthProvider, fingerprint, nonce } from "./provider.js";
 import { verifyPassword } from "./password.js";
 import { guiSessionPage, approvalLoginPage, approvalResultPage, approvalReviewPage, consentPage, loginPage, expiredRequestPage, expiredApprovalPage, stylesheet } from "./pages.js";
@@ -13,8 +14,10 @@ import type { ApprovalBrowserBridge, ApprovalBrowserPreview } from "./approval-b
 const contentSecurityPolicy = (callbackOrigin?: string): string =>
   `default-src 'none'; style-src 'self'; form-action 'self'${callbackOrigin ? ` ${callbackOrigin}` : ""}; frame-ancestors 'none'; base-uri 'none'`;
 class BrowserSessionError extends Error {}
+const capacityExceeded = (error: unknown): boolean => error instanceof Error && error.message === "Auth capacity exceeded";
 
 const APPROVAL_COOKIE = "__Host-mac-approval";
+const KNOWN_BROWSER_COOKIE = "__Host-mac-known-browser";
 const sessionMs = 10 * 60 * 1000;
 const loginBody = z.object({ csrf: z.string().length(64), username: z.string().max(64), password: z.string().max(1024) }).strict();
 const consentBody = z.object({ csrf: z.string().length(64), decision: z.enum(["allow", "deny"]) }).strict();
@@ -23,7 +26,9 @@ const approvalDecisionBody = z.object({ csrf: z.string().length(64), decision: z
 const approvalSessionMs = 30 * 60 * 1000;
 const approvalRequestId = z.string().regex(/^[A-Za-z0-9._:@/+-]{1,128}$/u);
 
-export async function createAuthApp(input: { config: AuthConfig; store: AuthStore; signingKey: KeyObject; statusKey: Buffer; approvalBridge?: ApprovalBrowserBridge; onGrantRevoked?: GrantRevocationListener }): Promise<{ app: express.Express; provider: AuthProvider; metadata: Record<string, unknown> }> {
+export async function createAuthApp(input: { config: AuthConfig; store: AuthStore; signingKey: KeyObject; statusKey: Buffer; approvalBridge?: ApprovalBrowserBridge; onGrantRevoked?: GrantRevocationListener;
+  /** Shared by the main and terminal apps so a second login page does not double the guesses. */
+  limits?: { requests: RequestLimiter; logins: LoginGuard } }): Promise<{ app: express.Express; provider: AuthProvider; metadata: Record<string, unknown> }> {
   const config = configSchema.parse(input.config);
   const { store, signingKey } = input;
   const basePath = new URL(config.issuer).pathname.replace(/\/$/u, "");
@@ -36,6 +41,8 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
   const account = store.get("account", "owner");
   if (!account || account.principalId !== config.principalId) throw new Error("Owner account is not provisioned");
   const publicJwk = await exportJWK(createPublicKey(signingKey));
+  const limits = input.limits ?? { requests: new RequestLimiter(), logins: new LoginGuard() };
+  const knownBrowsers = new KnownBrowsers(signingKey);
   const app = express();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -44,35 +51,13 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
   });
   if (config.ownerTerminalConnection === true) {
     const terminal = await createAuthApp({ config: ownerTerminalAuthConfig(config), store, signingKey,
-      statusKey: input.statusKey, ...(input.onGrantRevoked ? { onGrantRevoked: input.onGrantRevoked } : {}) });
+      statusKey: input.statusKey, limits, ...(input.onGrantRevoked ? { onGrantRevoked: input.onGrantRevoked } : {}) });
     app.get("/.well-known/oauth-authorization-server/terminal", (_req, res) => {
       res.set("Cache-Control", "no-store").json(terminal.metadata);
     });
     app.use("/terminal", terminal.app);
   }
   app.set("trust proxy", false);
-  let windowStart = 0;
-  let requests = 0;
-  let loginAttempts = 0;
-  let activePasswords = 0;
-  // Escalating lockout after repeated login bursts: 2, 5, then 10 minutes. The level resets
-  // after a successful login or an hour without a new lockout.
-  const lockoutSeconds = [120, 300, 600];
-  let lockedUntil = 0;
-  let lockoutLevel = 0;
-  let lastLockoutAt = 0;
-  const loginBlocked = (res: Response): boolean => {
-    const now = Date.now();
-    if (now < lockedUntil) { res.set("Retry-After", String(Math.ceil((lockedUntil - now) / 1000))).status(429).end(); return true; }
-    if (now - lastLockoutAt >= 3_600_000) lockoutLevel = 0;
-    if (++loginAttempts > 10) {
-      const seconds = lockoutSeconds[Math.min(lockoutLevel, lockoutSeconds.length - 1)] ?? 600;
-      lockoutLevel++; lastLockoutAt = now; lockedUntil = now + seconds * 1000;
-      res.set("Retry-After", String(seconds)).status(429).end(); return true;
-    }
-    if (activePasswords >= 2) { res.set("Retry-After", "60").status(429).end(); return true; }
-    return false;
-  };
   app.use((req, res, next) => {
     res.set({ "Cache-Control": "no-store", "Pragma": "no-cache", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
       "Content-Security-Policy": contentSecurityPolicy() });
@@ -81,12 +66,29 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     if (["/oauth/login", "/oauth/consent", "/approval/login", "/approval/access", "/approval/review", "/approval/decision", "/approval/gui-session", "/approval/gui-session/revoke"].includes(req.path)) {
       res.set("Referrer-Policy", "same-origin");
     }
-    if (Date.now() - windowStart >= 60_000) { windowStart = Date.now(); requests = 0; loginAttempts = 0; }
-    if (++requests > 300) { res.set("Retry-After", "60").status(429).json({ error: "rate_limit_exceeded" }); return; }
+    next();
+  });
+  const bodyParsers = [express.urlencoded({ extended: false, limit: "8kb", parameterLimit: 20 }), express.json({ limit: "8kb", strict: true })];
+  // This channel returns no account or token data. A separate host-managed
+  // credential binds the Edge to the issuer; ordinary MCP users cannot query it.
+  // Every MCP request depends on it, so it runs before the public request limit.
+  app.post("/oauth/status", (req, _res, next) => {
+    const header = Buffer.from(req.headers.authorization ?? "");
+    const expected = Buffer.from(`Bearer ${input.statusKey.toString("hex")}`);
+    next(header.length === expected.length && timingSafeEqual(header, expected) ? undefined : "route");
+  }, ...bodyParsers, (req, res) => {
+    const body = z.object({ sessionId: z.string().regex(/^[a-f0-9]{64}$/u), subject: z.string().max(128) }).strict().parse(req.body);
+    let grant: ReturnType<typeof store.get<"grant">>;
+    try { grant = store.get("grant", body.sessionId); }
+    catch { res.status(503).json({ error: "temporarily_unavailable" }); return; }
+    const active = Boolean(grant && provider.matchesResource(grant) && !grant.revoked && grant.expiresAt > Date.now() && grant.principalId === body.subject);
+    res.json({ active, scopes: active ? grant!.scopes : [] });
+  });
+  app.use((req, res, next) => {
+    if (!limits.requests.allow(clientNetwork(req))) { res.set("Retry-After", "60").status(429).json({ error: "rate_limit_exceeded" }); return; }
     try { store.prune(); next(); } catch { res.status(503).json({ error: "temporarily_unavailable" }); }
   });
-  app.use(express.urlencoded({ extended: false, limit: "8kb", parameterLimit: 20 }));
-  app.use(express.json({ limit: "8kb", strict: true }));
+  app.use(...bodyParsers);
   app.get("/oauth/style.css", (_req, res) => { res.type("text/css").send(stylesheet); });
   const metadata = { issuer: config.issuer, authorization_response_iss_parameter_supported: true,
     authorization_endpoint: new URL("authorize", config.issuer).href,
@@ -116,13 +118,23 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     try { store.put("client", clientId, record); }
     catch (error) {
       // Anonymous registrations never expire; when full, drop the oldest unused ones instead of locking out new connectors.
-      if (!(error instanceof Error) || error.message !== "Auth capacity exceeded" || store.evictUnusedClients(100) === 0) throw error;
+      if (!capacityExceeded(error)) throw error;
+      // Clients with a login in progress are kept, so abandoned logins must go first when they hold every slot.
+      if (store.evictUnusedClients(100) === 0 && (store.evictAnonymousSessions("session", 100) === 0 || store.evictUnusedClients(100) === 0)) throw error;
       store.put("client", clientId, record);
     }
     res.status(201).json({ client_id: clientId, client_id_issued_at: Math.floor(Date.now() / 1000), client_name: data.client_name,
       redirect_uris: data.redirect_uris, token_endpoint_auth_method: "none", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] });
   });
 
+  /** Anyone can open a login page, so a full table drops the oldest visitors who never logged in. */
+  const storeVisitor = (kind: "session" | "approval_session", operation: () => void): void => {
+    try { store.transaction(operation); }
+    catch (error) {
+      if (!capacityExceeded(error) || store.evictAnonymousSessions(kind, 100) === 0) throw error;
+      store.transaction(operation);
+    }
+  };
   const cookieId = (req: Request, cookieName: string): string => {
     const cookies = (req.headers.cookie ?? "").split(";").map(value => value.trim()).filter(value => value.startsWith(`${cookieName}=`));
     if (cookies.length !== 1) throw new BrowserSessionError("Invalid browser session");
@@ -151,6 +163,22 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
   const setApprovalSession = (res: Response, value: string): void => {
     res.cookie(APPROVAL_COOKIE, value, { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: approvalSessionMs });
   };
+  /** Check the owner password within the login limits; undefined means a 429 was already sent. */
+  const checkPassword = async (req: Request, res: Response, body: z.infer<typeof loginBody>): Promise<{ valid: boolean; remember: () => void } | undefined> => {
+    const current = store.get("account", "owner")!;
+    const marker = (req.headers.cookie ?? "").split(";").map(value => value.trim())
+      .find(value => value.startsWith(`${KNOWN_BROWSER_COOKIE}=`))?.slice(KNOWN_BROWSER_COOKIE.length + 1);
+    const source: LoginSource = { client: clientNetwork(req), browser: knownBrowsers.verify(marker, current.passwordHash) };
+    const retryAfter = limits.logins.begin(source);
+    if (retryAfter !== undefined) { res.set("Retry-After", String(retryAfter)).status(429).end(); return undefined; }
+    let valid = false;
+    // Always hash, including unknown usernames, to avoid an account oracle.
+    try { valid = await verifyPassword(body.password, current.salt, current.passwordHash) && body.username === current.username; }
+    finally { limits.logins.finish(source, valid); }
+    return { valid, remember: () => {
+      res.cookie(KNOWN_BROWSER_COOKIE, knownBrowsers.issue(current.passwordHash, source.browser), { secure: true, httpOnly: true, sameSite: "lax", path: "/", maxAge: KNOWN_BROWSER_MS });
+    } };
+  };
   const approvalBrowser = (req: Request) => {
     const key = cookieId(req, APPROVAL_COOKIE);
     const session = store.get("approval_session", key);
@@ -176,7 +204,7 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     if (!client || !client.redirectUris?.includes(query.redirect_uri) || !scopes) { res.status(400).json({ error: "invalid_request" }); return; }
     const transactionId = nonce();
     const sessionId = nonce();
-    store.transaction(() => {
+    storeVisitor("session", () => {
       store.put("transaction", transactionId, { clientId: client.id, redirectUri: query.redirect_uri, state: query.state, challenge: query.code_challenge,
         scopes: scopes as Array<(typeof OAUTH_SCOPES)[number]>, expiresAt: Date.now() + sessionMs, ...provider.resourceBinding() });
       store.put("session", fingerprint(sessionId), { transactionId, csrf: nonce(), authenticated: false, expiresAt: Date.now() + sessionMs });
@@ -193,16 +221,9 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     const body = loginBody.parse(req.body);
     const { key, session } = browser(req);
     csrfCheck(req, session.csrf, body.csrf);
-    if (loginBlocked(res)) return;
-    activePasswords++;
-    let valid: boolean;
-    try {
-      // Always hash, including unknown usernames, to avoid an account oracle.
-      const current = store.get("account", "owner")!;
-      valid = await verifyPassword(body.password, current.salt, current.passwordHash) && body.username === current.username;
-    } finally { activePasswords--; }
-    if (!valid) { res.status(401).type("html").send(loginPage(session.csrf, true, basePath)); return; }
-    lockoutLevel = 0;
+    const login = await checkPassword(req, res, body);
+    if (!login) return;
+    if (!login.valid) { res.status(401).type("html").send(loginPage(session.csrf, true, basePath)); return; }
     const newId = nonce();
     store.transaction(() => {
       // A concurrent login/reset may already have invalidated this session.
@@ -210,6 +231,7 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
       store.put("session", fingerprint(newId), { ...session, csrf: nonce(), authenticated: true });
     });
     setSession(res, newId);
+    login.remember();
     res.redirect(303, endpoint("/oauth/consent"));
   });
   app.get("/oauth/consent", (req, res) => {
@@ -259,7 +281,7 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     const sessionId = nonce();
     // Reuse owner authentication, never an operation approval or its CSRF token.
     const authenticated = previous?.session.authenticated === true;
-    store.transaction(() => {
+    storeVisitor("approval_session", () => {
       if (previous) store.delete("approval_session", previous.key);
       store.put("approval_session", fingerprint(sessionId), { requestId, csrf: nonce(), authenticated,
         expiresAt: authenticated ? previous!.session.expiresAt : Date.now() + sessionMs,
@@ -276,7 +298,7 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     catch (error) { if (!(error instanceof BrowserSessionError)) throw error; }
     const sessionId = nonce();
     const authenticated = previous?.session.authenticated === true;
-    store.transaction(() => {
+    storeVisitor("approval_session", () => {
       if (previous) store.delete("approval_session", previous.key);
       store.put("approval_session", fingerprint(sessionId), { requestId: "manage-browser-access", csrf: nonce(), authenticated,
         expiresAt: authenticated ? previous!.session.expiresAt : Date.now() + sessionMs });
@@ -301,21 +323,16 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     const body = approvalLoginBody.parse(req.body);
     const { key, session } = approvalBrowser(req);
     csrfCheck(req, session.csrf, body.csrf);
-    if (loginBlocked(res)) return;
-    activePasswords++;
-    let valid: boolean;
-    try {
-      const current = store.get("account", "owner")!;
-      valid = await verifyPassword(body.password, current.salt, current.passwordHash) && body.username === current.username;
-    } finally { activePasswords--; }
-    if (!valid) { res.status(401).type("html").send(approvalLoginPage(session.csrf, true, undefined, session.requestId === "manage-browser-access")); return; }
-    lockoutLevel = 0;
+    const login = await checkPassword(req, res, body);
+    if (!login) return;
+    if (!login.valid) { res.status(401).type("html").send(approvalLoginPage(session.csrf, true, undefined, session.requestId === "manage-browser-access")); return; }
     const newId = nonce();
     store.transaction(() => {
       if (!store.delete("approval_session", key)) throw new BrowserSessionError("Invalid approval session");
       store.put("approval_session", fingerprint(newId), { ...session, csrf: nonce(), authenticated: true, expiresAt: Date.now() + approvalSessionMs });
     });
     setApprovalSession(res, newId);
+    login.remember();
     res.redirect(303, session.requestId === "manage-browser-access" ? "/approval/gui-session" : "/approval/review");
   });
   app.get("/approval/review", async (req, res) => {
@@ -412,24 +429,16 @@ export async function createAuthApp(input: { config: AuthConfig; store: AuthStor
     res.status(200).end();
   });
 
-  // This channel returns no account or token data. A separate host-managed
-  // credential binds the Edge to the issuer; ordinary MCP users cannot query it.
-  app.post("/oauth/status", (req, res) => {
-    const header = req.headers.authorization ?? "";
-    const expected = `Bearer ${input.statusKey.toString("hex")}`;
-    if (header.length !== expected.length || !timingSafeEqual(Buffer.from(header), Buffer.from(expected))) { res.status(401).end(); return; }
-    const body = z.object({ sessionId: z.string().regex(/^[a-f0-9]{64}$/u), subject: z.string().max(128) }).strict().parse(req.body);
-    const grant = store.get("grant", body.sessionId);
-    res.json({ active: Boolean(grant && provider.matchesResource(grant) && !grant.revoked && grant.expiresAt > Date.now() && grant.principalId === body.subject),
-      scopes: grant && provider.matchesResource(grant) && !grant.revoked && grant.expiresAt > Date.now() && grant.principalId === body.subject ? grant.scopes : [] });
-  });
+  // Only callers without the Edge credential reach this point.
+  app.post("/oauth/status", (_req, res) => { res.status(401).end(); });
   app.use((_req, res) => { res.status(404).end(); });
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (error instanceof BrowserSessionError) {
       res.status(400).type("html").send(_req.path.startsWith("/approval") ? expiredApprovalPage(true) : expiredRequestPage(basePath));
     } else if (error instanceof OAuth2Server.OAuthError) {
       res.status(error.code >= 400 && error.code < 500 ? error.code : 503).json({ error: error.code < 500 ? error.name : "temporarily_unavailable" });
-    } else if (error instanceof z.ZodError) res.status(400).json({ error: "invalid_request" });
+    } else if (error instanceof AuthStoreBusyError) res.status(503).json({ error: "temporarily_unavailable" });
+    else if (error instanceof z.ZodError) res.status(400).json({ error: "invalid_request" });
     else res.status(400).json({ error: "request_failed" });
   });
   return { app, provider, metadata };

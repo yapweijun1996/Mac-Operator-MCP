@@ -18,7 +18,7 @@ Before starting a new MCP server, walk through each entry and write down for you
 ### 1.2 Anonymous dynamic client registration can exhaust capacity
 - Risk: an unauthenticated `/register` that stores records which never expire, behind a fixed record cap, lets anyone fill the cap and block real connectors from registering. The same shape applies to any unauthenticated endpoint that writes durable records (authorize transactions, sessions).
 - Check: every anonymous write has an expiry, or an eviction rule that never deletes records referenced by a grant.
-- Status: **Fixed** for clients (evict oldest clients with no grant); sessions expire on their own.
+- Status: **Fixed** for clients (evict oldest clients with no grant) and, on 2026-12-24, for login pages (evict oldest sessions nobody logged in to). Expiry alone was not enough: 1,000 page opens filled the table for ten minutes.
 - Note: deduplicating by name does not help; the attacker just varies the name.
 
 ### 1.3 Good baseline to copy
@@ -28,8 +28,9 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 
 ### 2.1 A tunnel hides the client address
 - Risk: behind Cloudflare Tunnel (or any reverse proxy) every request reaches the origin from `127.0.0.1`. Per-IP limits become one global limit, and trusting `X-Forwarded-For` is spoofable.
-- Decision recorded: keep `trust proxy` off and a global login limiter; a test asserts forwarded addresses cannot bypass it. Status: **Accepted**.
-- Consequence: an attacker can lock the owner out. Mitigation chosen: escalating lockout (2, 5, 10 minutes) so recovery is short and brute force stays expensive. If you want real per-source limits, enforce them at the edge (Cloudflare rules) or trust the proxy header only from a loopback peer.
+- First decision: keep `trust proxy` off and use global limiters. Replaced on 2026-12-24, because any visitor could lock the owner out of login, and 300 requests a minute stopped every MCP call (the Edge status check shared the counter).
+- Current rule: count per `CF-Connecting-IP`, trusted only from a loopback peer; keep `X-Forwarded-For` ignored; answer the credentialed internal route before any public limit; give browsers that logged in before their own login counter. Status: **Fixed**.
+- Check: exhaust every public limit as a stranger, then confirm that the owner can log in and that internal calls still work.
 
 ### 2.2 Order of middleware decides what is protected
 - Risk: a rate limiter placed after bearer authentication only limits authenticated callers. Anonymous floods are unlimited at that layer.
@@ -41,6 +42,7 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 ### 3.1 Fail-closed storage can become fail-dead
 - Risk: strict schemas plus "seal the whole store on any parse error" is safe, but one unreadable record, or a new field added in a later version, makes the whole auth service unavailable until fixed by hand.
 - Check: records carry a schema version; there is a migration step; logs name the failing record kind.
+- A lock held for a few seconds or a full disk is not corruption. Fail that one call and keep the store open; sealing on it blocked login until a restart. Status: **Fixed** on 2026-12-24.
 - Status: **Partly fixed**. Fail-closed behavior is unchanged, but the error now names the record kind and the schema issue codes (never payload values or record ids), so a bad record can be found. A schema version and migration step for records are still **Open**.
 
 ### 3.2 Do not do write work on every request

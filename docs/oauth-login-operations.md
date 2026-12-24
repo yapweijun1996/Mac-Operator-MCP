@@ -177,8 +177,10 @@ Configure the reviewed tunnel to preserve the public Host header and route:
 Do not expose Broker IPC. The Edge calls the public issuer's authenticated
 `/oauth/status` endpoint on every token use; include it in tunnel routing and
 capacity planning. Its credential is sent only over verified HTTPS with no
-redirects. Public request flooding can exhaust the single-owner global rate
-budget; apply perimeter limits before release. Do not log query strings,
+redirects. That call is not counted against the public request limit. Public
+limits are counted per `CF-Connecting-IP`, so keep that header in the tunnel;
+without it all visitors share one budget. A flood from many addresses can still
+reach the total budget; apply perimeter limits before release. Do not log query strings,
 request bodies, cookies, authorization headers, token responses, or passwords.
 The auth service deliberately emits no per-request logs; operational audit
 coverage beyond the Broker remains a release follow-up.

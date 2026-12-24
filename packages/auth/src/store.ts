@@ -44,6 +44,17 @@ class AuthRecordError extends Error {
   }
 }
 
+/** Another connection holds the database, or the disk is full. The stored state is intact; retry later. */
+export class AuthStoreBusyError extends Error {
+  constructor() { super("Auth state temporarily unavailable"); }
+}
+
+/** SQLITE_BUSY, SQLITE_LOCKED and SQLITE_FULL say nothing about the data itself. */
+function isTemporary(error: unknown): boolean {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  return typeof code === "number" && [5, 6, 13].includes(code & 0xff);
+}
+
 /** Single-owner durable auth state; never silently replace an invalid database. */
 export class AuthStore {
   private readonly db: DatabaseSync;
@@ -90,7 +101,7 @@ export class AuthStore {
     this.assertAvailable();
     let row: { payload?: unknown } | undefined;
     try { row = this.db.prepare("SELECT payload FROM records WHERE kind=? AND id=?").get(kind, key); }
-    catch { this.sealed = true; throw new Error("Auth state unavailable"); }
+    catch (error) { throw this.failure(error); }
     if (row === undefined) return undefined;
     try {
       const value = recordSchemas[kind].parse(JSON.parse(String(row.payload))) as RecordValue<K>;
@@ -110,7 +121,7 @@ export class AuthStore {
         if (grant.id !== row.id) throw new Error("Browser grant identity mismatch");
         return grant;
       });
-    } catch { this.sealed = true; throw new Error("Auth state unavailable"); }
+    } catch (error) { throw this.failure(error); }
   }
 
   desktopGrants(): RecordValue<"desktop_grant">[] {
@@ -121,7 +132,7 @@ export class AuthStore {
         if (grant.id !== row.id) throw new Error("Desktop grant identity mismatch");
         return grant;
       });
-    } catch { this.sealed = true; throw new Error("Auth state unavailable"); }
+    } catch (error) { throw this.failure(error); }
   }
 
   /** Check durable consent use without loading historical markers into the GUI session cache. */
@@ -167,7 +178,8 @@ export class AuthStore {
     } catch (error) {
       this.transactionActive = false;
       this.pendingRevocations.clear();
-      try { this.db.exec("ROLLBACK"); } catch { this.sealed = true; }
+      // SQLite has already rolled back by itself after some errors, such as a full disk.
+      try { if (this.db.isTransaction) this.db.exec("ROLLBACK"); } catch { this.sealed = true; }
       throw error;
     }
   }
@@ -183,6 +195,23 @@ export class AuthStore {
       "(SELECT 1 FROM records g WHERE json_extract(g.payload,'$.clientId') = c.id AND " +
       "(g.kind='grant' OR (g.kind IN ('transaction','code') AND json_extract(g.payload,'$.expiresAt') > ?))) ORDER BY c.rowid LIMIT ?)"
     ).run(Date.now(), count).changes));
+  }
+
+  /**
+   * Free the oldest login pages that nobody logged in to, with their authorization requests.
+   * Authenticated sessions are never removed.
+   */
+  evictAnonymousSessions(kind: "session" | "approval_session", count: number): number {
+    return this.transaction(() => this.write(() => {
+      const rows = this.db.prepare("SELECT id, json_extract(payload,'$.transactionId') AS transactionId FROM records " +
+        "WHERE kind=? AND json_extract(payload,'$.authenticated') = 0 ORDER BY rowid LIMIT ?").all(kind, count);
+      const remove = this.db.prepare("DELETE FROM records WHERE kind=? AND id=?");
+      for (const row of rows) {
+        if (typeof row.transactionId === "string") remove.run("transaction", row.transactionId);
+        remove.run(kind, String(row.id));
+      }
+      return rows.length;
+    }));
   }
 
   /**
@@ -285,6 +314,12 @@ export class AuthStore {
   }
   private write<T>(operation: () => T): T {
     this.assertAvailable();
-    try { return operation(); } catch { this.sealed = true; throw new Error("Auth state unavailable"); }
+    try { return operation(); } catch (error) { throw this.failure(error); }
+  }
+  /** Seal on anything that may be corrupt data; a busy or full database fails only this call. */
+  private failure(error: unknown): Error {
+    if (error instanceof AuthStoreBusyError || isTemporary(error)) return new AuthStoreBusyError();
+    this.sealed = true;
+    return new Error("Auth state unavailable");
   }
 }
