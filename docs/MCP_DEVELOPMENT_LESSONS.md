@@ -53,6 +53,10 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 - Seen: startup repeated the Git safety check of every project with a worktree or a registered command, so one ordinary line in one `.git/config` stopped health and terminal tools too.
 - Better: fail startup only for the service's own state. For one project, log it, start without it and repeat the check on every request. Status: **Fixed** (`refusedAtStartup`).
 
+### 3.4 A hard storage limit needs a warning before it is reached
+- Seen: the audit ledger refused every request at its limit, and nothing had reported that it was filling up.
+- Better: warn from 80% in the log and to the owner, and repeat it more often near the limit. Status: **Partly fixed**. The warning exists (`AUDIT_LEDGER_NEARLY_FULL`); audit rotation is still **Open**.
+
 ## 4. Operating a real machine through MCP
 
 ### 4.1 UI automation needs the target to be frontmost

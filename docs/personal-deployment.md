@@ -657,6 +657,16 @@ be read. The export refuses a ledger whose tail does not match the signed anchor
 release with a higher `DEFAULT_AUDIT_RETENTION`; there is no audit rotation yet. Raise `AUDIT_EXPORT_MAX_PLAINTEXT_BYTES`
 with it, so that a full ledger can still be exported.
 
+## The log or a notification says the audit ledger is almost full
+
+The supervisor compares the audit ledger with both limits at startup and every hour. From 80% of either limit it logs
+`AUDIT_LEDGER_NEARLY_FULL` with the current use on each check and shows a macOS notification at most once a day, or
+once every 6 hours from 95%. The notification depends on the owner's macOS notification settings, so the log line is
+the reliable record. The warning does not stop the service, export anything or free any space.
+
+Act while the service still works: export the ledger as described in the previous section, then deploy a reviewed
+release with a higher `DEFAULT_AUDIT_RETENTION`.
+
 ## Startup failure reason and low disk warning
 
 After `Personal service failed closed`, the log has a `Failure (...)` line with the error name, errno code, source

@@ -23,6 +23,7 @@ import { configSchema, G1_SCOPES, G1_TOOLS, READ_SCOPES, READ_TOOLS, W1_READ_SCO
 import { configureIssuerNetwork } from "./issuer-network.js";
 import { enableConnectionDiagnostics } from "./connection-diagnostics.js";
 import { describeStartupFailure } from "./startup-diagnostics.js";
+import { createAuditCapacityMonitor } from "./audit-capacity-monitor.js";
 import { createDiskSpaceMonitor } from "./disk-space-monitor.js";
 import { createThreadpoolWatchdog } from "./threadpool-watchdog.js";
 import { buildR1TargetRules, r1FilesystemRoots } from "./r1-policy.js";
@@ -143,6 +144,15 @@ async function policyVerifier(data: string) {
   return PolicyBundleVerifier.createFromKeyFile({ schemaDirectory: join(packageRoot, "schemas"), expectedKeyId: "personal-policy-1", publicKeyPath: join(data, "policy-public.pem") });
 }
 
+/** Shows a macOS notification. Callers pass fixed text and numbers only: the text becomes AppleScript source. */
+function notifyOwner(title: string, text: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile("/usr/bin/osascript", ["-e", `display notification "${text}" with title "${title}"`],
+      { cwd: "/", env: { PATH: "/usr/bin:/bin" }, shell: false, timeout: 10_000, maxBuffer: 4096 },
+      error => { if (error) reject(error); else resolve(); });
+  });
+}
+
 async function start(root: string) {
   assertPrivateDirectory(root);
   const data = join(root, "personal"); const runtime = join(data, "run");
@@ -162,12 +172,9 @@ async function start(root: string) {
   process.once("SIGTERM", stop); process.once("SIGINT", stop);
   const key = readAuthFile(join(data, "edge.key"), 32);
   // Started before the store opens so a full volume is reported even when startup then fails.
-  const diskSpace = createDiskSpaceMonitor({ directory: data, notify: availableGiB => new Promise<void>((resolve, reject) => {
-    // The only interpolated value is a number formatted by the monitor.
-    execFile("/usr/bin/osascript", ["-e", `display notification "Only ${availableGiB} GiB free. Free space now." with title "Mac Operator: disk almost full"`],
-      { cwd: "/", env: { PATH: "/usr/bin:/bin" }, shell: false, timeout: 10_000, maxBuffer: 4096 },
-      error => { if (error) reject(error); else resolve(); });
-  }) });
+  const diskSpace = createDiskSpaceMonitor({ directory: data,
+    notify: availableGiB => notifyOwner("Mac Operator: disk almost full", `Only ${availableGiB} GiB free. Free space now.`) });
+  let auditCapacity: ReturnType<typeof createAuditCapacityMonitor> | undefined;
   // SIGKILL, not process.exit: a normal exit waits for the blocked worker threads and would never finish. The kill is
   // safe because audit appends and anchor publication are synchronous, so a timer cannot interrupt them. The child
   // processes exit when their IPC channel to this supervisor disconnects.
@@ -187,6 +194,10 @@ async function start(root: string) {
     const guiProfile = config.grantProfile === "g1" || terminalProfile;
     const writeProfile = config.grantProfile === "w1" || guiProfile;
     store = openStore(data);
+    const openedStore = store;
+    auditCapacity = createAuditCapacityMonitor({ read: () => openedStore.auditCapacity(),
+      notify: usage => notifyOwner("Mac Operator: audit ledger almost full", `The audit ledger is ${usage}. Export it now; every MCP call stops when it is full.`) });
+    auditCapacity.start();
     const verified = await (await policyVerifier(data)).verifyFile(join(data, "policy.json"));
     new PolicyManager(verified.policy, store).restore(verified);
     const granted = [...verified.policy.principalGrants.values()];
@@ -333,7 +344,7 @@ async function start(root: string) {
     console.log(`Personal ${config.grantProfile} supervisor running; capabilities: ${expectedTools.join(", ")}.`);
     await stopped;
   } finally {
-    diskSpace.stop(); threadpool.stop();
+    diskSpace.stop(); auditCapacity?.stop(); threadpool.stop();
     try { browserApprovalController?.sessions.close(); } catch { failed = true; }
     stopping = true;
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");

@@ -4793,6 +4793,11 @@ export class BrokerStore {
     }
   }
 
+  /** Current audit usage with its bounds, so the host can warn before appends are refused. Scans the ledger once. */
+  auditCapacity(): { eventCount: number; byteCount: number } & AuditRetentionPolicy {
+    return { ...this.auditRetentionUsage(), ...this.auditRetention };
+  }
+
   private auditRetentionUsage(): { eventCount: number; byteCount: number } {
     const row = this.database.prepare(`
       SELECT COUNT(*) AS event_count,
