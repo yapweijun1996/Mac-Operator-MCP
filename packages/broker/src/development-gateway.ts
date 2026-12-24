@@ -2,8 +2,8 @@ import { lstatSync, realpathSync } from "node:fs";
 import { join, isAbsolute, relative, resolve } from "node:path";
 import { BrokerError, type BrokerRequest } from "@mac-operator/contracts";
 import { isPlainDataRecord } from "./plain-record.js";
-import { ManagedWorktrees, validateCreate, type ManagedWorktreeRecord } from "./managed-worktrees.js";
-import { canonicalProjectRoot, type GitExecutionControl } from "./git-inspector.js";
+import { ManagedWorktrees, validateCreate, type ManagedWorktreeRecord, type RefusedProject } from "./managed-worktrees.js";
+import { canonicalProjectRoot, projectRefusalReason, type GitExecutionControl } from "./git-inspector.js";
 import { assertContentDoesNotContainSecrets, assertContentPathAllowed } from "./secret-policy.js";
 import { TaskProfileRegistry, freezeResolvedTaskProfile, type ResolvedTaskProfile } from "./task-profile.js";
 import { validateTaskIsolationProof, type TaskRunner } from "./task-runner.js";
@@ -52,6 +52,8 @@ export interface DevelopmentGatewayOptions {
 
 export class DevelopmentGateway {
   readonly worktrees: ManagedWorktrees;
+  /** Projects with worktrees or registered commands that were refused at startup, for the operator log only. */
+  readonly refusedAtStartup: readonly (RefusedProject & { commands: readonly string[] })[];
   private readonly commands: readonly RegisteredDevelopmentCommand[];
   private readonly agent: CodingAgentProvider | undefined;
   private readonly readiness: Readonly<AgentReadiness> | undefined;
@@ -65,12 +67,19 @@ export class DevelopmentGateway {
           typeof entry.profile !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/u.test(entry.profile)) {
         throw new Error("Development command registration is malformed");
       }
-      canonicalProjectRoot(entry.projectRoot);
       return Object.freeze({ ...entry });
     }));
     if (new Set(this.commands.map((entry) => `${entry.projectRoot}:${entry.type}:${entry.profile}`)).size !== this.commands.length) {
       throw new Error("Development command registration is duplicated");
     }
+    // plan() repeats this check for every request, so a refused project stays refused while the service runs.
+    const refused = new Map(this.worktrees.refusedAtStartup.map((entry) => [entry.projectRoot, entry]));
+    for (const projectRoot of new Set(this.commands.map((entry) => entry.projectRoot))) {
+      const reason = projectRefusalReason(projectRoot);
+      if (reason !== undefined && !refused.has(projectRoot)) refused.set(projectRoot, { projectRoot, reason, taskIds: [] });
+    }
+    this.refusedAtStartup = [...refused.values()].map((entry) => ({ ...entry,
+      commands: this.commands.filter((command) => command.projectRoot === entry.projectRoot).map((command) => command.profile) }));
     this.agent = options.codingAgent;
     if (this.agent) {
       const ready = this.agent.readiness;

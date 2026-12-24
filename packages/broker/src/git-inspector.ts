@@ -1153,6 +1153,21 @@ export function canonicalProjectRoot(projectRoot: string, managedMetadata?: GitM
   }
 }
 
+/**
+ * Startup check only: returns why a project's Git repository is refused, or undefined when it is usable. One project's
+ * repository settings must not stop the service, and every operation repeats canonicalProjectRoot, so the project stays
+ * refused until it is safe again. A malformed path or a missing project is a registration error and still throws.
+ */
+export function projectRefusalReason(projectRoot: string): string | undefined {
+  try {
+    canonicalProjectRoot(projectRoot);
+    return undefined;
+  } catch (error) {
+    if (error instanceof BrokerError && (error.errorClass === "POLICY_DENIED" || error.errorClass === "OUTPUT_LIMIT")) return error.message;
+    throw error;
+  }
+}
+
 export function assertProjectIdentity(projectRoot: string, expectedIdentity: string, managedMetadata?: GitMetadataResolver): void {
   try {
     if (canonicalProjectRoot(projectRoot, managedMetadata).identity !== expectedIdentity) {

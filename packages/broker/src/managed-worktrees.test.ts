@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { BrokerError, canonicalJson, sha256 } from "@mac-operator/contracts";
+import { DevelopmentGateway } from "./development-gateway.js";
 import { ManagedWorktrees, type ManagedWorktreeRecord } from "./managed-worktrees.js";
 import { ProcessSupervisor } from "./process-supervisor.js";
 import { SAFE_GIT_ENVIRONMENT } from "./git-inspector.js";
@@ -367,6 +368,99 @@ for (const removed of [false, true]) {
     } finally { await reopened?.close(); await f.cleanup(); }
   });
 }
+
+async function secondProject(root: string): Promise<string> {
+  const project = join(root, "second");
+  await mkdir(project, { mode: 0o700 });
+  git(project, ["init", "-b", "main"]);
+  git(project, ["-c", "user.name=Gateway Test", "-c", "user.email=gateway@example.invalid", "commit", "--allow-empty", "-m", "Second baseline"]);
+  return project;
+}
+
+for (const [key, value] of [["filter.lfs.required", "true"], ["core.sshCommand", "/usr/bin/ssh"], ["url.https://example.invalid/.insteadOf", "fixture:"]] as const) {
+  test(`a restart survives ${key} in one project and refuses only that project`, async () => {
+    const f = await worktreeFixture();
+    let reopened: ManagedWorktrees | undefined;
+    try {
+      const second = await secondProject(f.root);
+      const { record } = await f.create();
+      const healthy = await f.create("task-2", { projectRoot: second });
+      await f.registry.close();
+      const original = await readFile(join(f.project, ".git", "config"));
+      const inventoryBefore = await readFile(join(f.state, "worktrees.json"));
+      git(f.project, ["config", key, value]);
+
+      reopened = new ManagedWorktrees(f.state, f.trees);
+      assert.deepEqual(reopened.refusedAtStartup, [{ projectRoot: f.project, taskIds: ["task-1"],
+        reason: "Git repository configuration contains an executable integration" }]);
+      const refused = brokerFailure("POLICY_DENIED", /executable integration/u);
+      assert.throws(() => reopened!.require(record.worktree, f.project, "owner"), refused);
+      assert.throws(() => reopened!.list(f.project, "owner"), refused);
+      assert.throws(() => reopened!.originalProject(record.worktree, "owner"), refused);
+      assert.throws(() => reopened!.resolveGitMetadata(record.worktree), refused);
+      await assert.rejects(reopened.remove(f.project, record.worktree, "owner", "task-1", control, authority, () => false, "rm-1"), refused);
+      const input = { projectRoot: f.project, branchName: "codex/task-3", baseRef: "HEAD", taskId: "task-3", idempotencyKey: "key-task-3", owner: "owner" };
+      await assert.rejects(reopened.create(input, control, authority), refused);
+      assert.equal(existsSync(record.worktree), true);
+      assert.deepEqual(await readFile(join(f.state, "worktrees.json")), inventoryBefore, "a refused project keeps its records");
+
+      // The other project keeps working in the same process.
+      assert.equal(reopened.require(healthy.record.worktree, second, "owner", "task-2").branchName, "codex/task-2");
+      assert.equal((await reopened.create({ ...input, projectRoot: second }, control, authority)).reused, false);
+
+      // Restoring the configuration is enough; no restart is needed.
+      await writeFile(join(f.project, ".git", "config"), original);
+      assert.equal(reopened.require(record.worktree, f.project, "owner", "task-1").branchName, "codex/task-1");
+      assert.equal((await reopened.remove(f.project, record.worktree, "owner", "task-1", control, authority, () => false, "rm-1")).branchDeleted, true);
+    } finally { await reopened?.close(); await f.cleanup(); }
+  });
+}
+
+test("the gateway starts with commands of a refused project and names it once", async () => {
+  const f = await worktreeFixture();
+  let reopened: ManagedWorktrees | undefined;
+  try {
+    const second = await secondProject(f.root);
+    await f.create();
+    await f.registry.close();
+    git(f.project, ["config", "filter.lfs.required", "true"]);
+    git(second, ["config", "core.sshCommand", "/usr/bin/ssh"]);
+    const reason = "Git repository configuration contains an executable integration";
+    reopened = new ManagedWorktrees(f.state, f.trees);
+    const gateway = new DevelopmentGateway({ worktrees: reopened, commands: [
+      { projectRoot: f.project, type: "test", profile: "first.test" }, { projectRoot: f.project, type: "build", profile: "first.build" },
+      { projectRoot: second, type: "test", profile: "second.test" }] });
+    assert.deepEqual(gateway.refusedAtStartup, [
+      { projectRoot: f.project, reason, taskIds: ["task-1"], commands: ["first.test", "first.build"] },
+      { projectRoot: second, reason, taskIds: [], commands: ["second.test"] }]);
+    const plan = (projectRoot: string) => gateway.plan({ tool: "mac_codex_preflight", arguments: { project_root: projectRoot },
+      principal: { principalId: "owner" } } as unknown as Parameters<DevelopmentGateway["plan"]>[0]);
+    assert.throws(() => plan(f.project), brokerFailure("POLICY_DENIED", /executable integration/u));
+    assert.throws(() => plan(second), brokerFailure("POLICY_DENIED", /executable integration/u));
+    git(second, ["config", "--unset", "core.sshCommand"]);
+    assert.equal(plan(second).projectRoot, second);
+    // A registration that names no repository is still an operator error.
+    for (const projectRoot of [join(f.root, "absent"), "relative/project"]) {
+      assert.throws(() => new DevelopmentGateway({ worktrees: reopened!, commands: [{ projectRoot, type: "test", profile: "absent.test" }] }), BrokerError);
+    }
+  } finally { await reopened?.close(); await f.cleanup(); }
+});
+
+test("a refused project never hides malformed worktree provenance", async () => {
+  const f = await worktreeFixture();
+  try {
+    await f.create();
+    await f.registry.close();
+    git(f.project, ["config", "filter.lfs.required", "true"]);
+    const [record] = inventory(f);
+    for (const change of [{ fingerprint: "bad" }, { branchName: "main" }, { projectRoot: "relative" }, { state: "unknown" }]) {
+      await writeFile(join(f.state, "worktrees.json"), canonicalJson([{ ...record, ...change }]), { mode: 0o600 });
+      assert.throws(() => new ManagedWorktrees(f.state, f.trees), JSON.stringify(change));
+      assert.equal(existsSync(join(f.state, "worktrees.lock")), false, "a refused start releases the inventory lock");
+    }
+  } finally { await f.cleanup(); }
+});
+
 function brokerFailure(errorClass: string, pattern: RegExp) {
   return (error: unknown): boolean => {
     assert.ok(error instanceof BrokerError);

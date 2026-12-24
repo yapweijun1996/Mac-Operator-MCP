@@ -10,7 +10,7 @@ import { sha256 } from "@mac-operator/contracts";
 import { CODEX_CONTROLLER_EXECUTABLE_SHA256, CODEX_CONTROLLER_VERSION } from "@mac-operator/broker";
 import { createAuthApp } from "./app.js";
 import { configSchema, O1_SCOPES, V2_CODING_SCOPES } from "./contracts.js";
-import { createPersonalDevelopmentRuntime, developmentPolicyConfiguration, loadPersonalDevelopmentRuntimeConfig,
+import { createPersonalDevelopmentRuntime, developmentPolicyConfiguration, loadPersonalDevelopmentRuntimeConfig, logRefusedProjects,
   REQUIRED_CONTAINER_EVIDENCE, type PersonalDevelopmentRuntimeConfig } from "./personal-development-runtime.js";
 import { fingerprint } from "./provider.js";
 import { AuthStore } from "./store.js";
@@ -207,6 +207,18 @@ test("development runtime refuses nonprivate or symlinked control storage before
     await assert.rejects(createPersonalDevelopmentRuntime(f.config, "owner-1"), /private canonical directory/u);
     assert.equal(await readFile(f.configPath, "utf8"), `${JSON.stringify(f.config)}\n`);
   } finally { await f.close(); }
+});
+
+test("development runtime logs one line for each project it starts without", t => {
+  const warn = t.mock.method(console, "warn", () => undefined);
+  logRefusedProjects({ refusedAtStartup: [] });
+  assert.equal(warn.mock.callCount(), 0);
+  const project = { projectRoot: "/unit/project", reason: "Git repository configuration contains an executable integration", taskIds: ["task-1"], commands: ["fixture.test"] };
+  logRefusedProjects({ refusedAtStartup: [project] });
+  assert.equal(warn.mock.callCount(), 1);
+  const { time, ...line } = JSON.parse(warn.mock.calls[0]!.arguments[0] as string) as Record<string, unknown>;
+  assert.equal(typeof time, "string");
+  assert.deepEqual(line, { event: "development_project_unavailable", ...project });
 });
 
 async function oauthFixture() {

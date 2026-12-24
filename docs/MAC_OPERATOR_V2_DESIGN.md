@@ -184,6 +184,19 @@ and grants remain valid. Rollback disables V2 tools first, cancels/drains jobs,
 retains dirty worktrees and provenance, then restores the previous service
 revision. There is no destructive worktree cleanup during rollback.
 
+## Startup with an unsafe project repository
+
+A Git setting such as `filter`, `url` or `core.sshCommand` in one project's
+`.git/config` does not stop the service. Startup keeps the project's worktree
+records and commands, starts without that project and logs one
+`development_project_unavailable` line with the project path, reason, task IDs
+and commands. Every request for that project is refused until the setting is
+removed; other projects keep working, and no restart is needed afterwards.
+Existing worktrees are also bound to the exact content of `.git/config`, so
+restore the earlier content instead of only disabling the setting. Startup still
+fails for malformed worktree provenance, a malformed project path or a missing
+project.
+
 ## Acceptance and evidence rules
 
 Run focused contract/policy, real Git worktree, secret, job lifecycle and

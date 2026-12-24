@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, relative, isAbsolute, sep } from "node:path";
 import { BrokerError, canonicalJson, parseJsonStrict, sha256 } from "@mac-operator/contracts";
-import { canonicalProjectRoot, assertProjectIdentity, validateGitStatusRequest, GitStatusInspector, SAFE_GIT_ENVIRONMENT, type GitExecutionControl, type GitMetadataResolver, type SafeGitStatus } from "./git-inspector.js";
+import { canonicalProjectRoot, assertProjectIdentity, projectRefusalReason, validateGitStatusRequest, GitStatusInspector, SAFE_GIT_ENVIRONMENT, type GitExecutionControl, type GitMetadataResolver, type SafeGitStatus } from "./git-inspector.js";
 import { loadNativePeerAdapter, parsePeerProcessIdentity } from "./peer-credentials.js";
 import { ProcessSupervisor } from "./process-supervisor.js";
 import { assertContentPathAllowed } from "./secret-policy.js";
@@ -43,6 +43,13 @@ export interface WorktreeRemoval {
   branchNote?: string;
 }
 
+/** A project whose Git repository was refused at startup. Its worktrees are kept, and refused while it stays unsafe. */
+export interface RefusedProject {
+  projectRoot: string;
+  reason: string;
+  taskIds: readonly string[];
+}
+
 const MAX_INVENTORY_RECORDS = 256;
 const MAX_ARCHIVE_RECORD_BYTES = 32_768;
 
@@ -62,6 +69,8 @@ export class ManagedWorktrees {
   private lockReleased = false;
   private lockIdentity = "";
   private readonly supervisor: Pick<ProcessSupervisor, "run">;
+  /** Startup snapshot for the operator log only; it never decides access. */
+  readonly refusedAtStartup: readonly RefusedProject[];
   readonly resolveGitMetadata: GitMetadataResolver = (worktree) => {
     const record = this.records.find((entry) => entry.worktree === worktree && entry.state === "active");
     if (!record) throw new BrokerError("POLICY_DENIED", "Git worktree has no managed provenance");
@@ -110,6 +119,7 @@ export class ManagedWorktrees {
         this.records = records as ManagedWorktreeRecord[];
         for (const record of this.records) validateRecord(record, worktreeRoot);
       } else this.records = [];
+      this.refusedAtStartup = refusedProjects(this.records);
     } catch (error) {
       if (lock !== undefined) {
         const stat = fstatSync(lock);
@@ -609,8 +619,20 @@ function validateRecord(value: ManagedWorktreeRecord, root: string): void {
       !/^[a-f0-9]{64}$/u.test(value.fingerprint) || !/^[a-f0-9]{40,64}$/u.test(value.baseCommit)) {
     throw new Error("Malformed managed worktree provenance");
   }
-  if (value.state === "removed") validateCreateFields(value);
-  else validateCreate(value);
+  // The project's repository is checked separately: refusedProjects at startup and verify() on every use.
+  validateCreateFields(value);
+}
+
+/** Checks each project with a worktree that is not removed once. A missing project still throws. */
+function refusedProjects(records: readonly ManagedWorktreeRecord[]): readonly RefusedProject[] {
+  const taskIds = new Map<string, string[]>();
+  for (const record of records) {
+    if (record.state !== "removed") taskIds.set(record.projectRoot, [...(taskIds.get(record.projectRoot) ?? []), record.taskId]);
+  }
+  return [...taskIds].flatMap(([projectRoot, tasks]) => {
+    const reason = projectRefusalReason(projectRoot);
+    return reason === undefined ? [] : [{ projectRoot, reason, taskIds: tasks }];
+  });
 }
 
 /**

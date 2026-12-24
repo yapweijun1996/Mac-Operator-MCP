@@ -49,6 +49,10 @@ PKCE S256 only, exact redirect URI allowlist, refresh-token rotation with replay
 - Risk: `store.prune()` runs a DELETE on every HTTP request, including anonymous ones. Fine at small scale, wasteful under flood.
 - Better: run it on a timer or on write. Status: **Open**.
 
+### 3.3 A check on one project must not decide whether the service starts
+- Seen: startup repeated the Git safety check of every project with a worktree or a registered command, so one ordinary line in one `.git/config` stopped health and terminal tools too.
+- Better: fail startup only for the service's own state. For one project, log it, start without it and repeat the check on every request. Status: **Fixed** (`refusedAtStartup`).
+
 ## 4. Operating a real machine through MCP
 
 ### 4.1 UI automation needs the target to be frontmost

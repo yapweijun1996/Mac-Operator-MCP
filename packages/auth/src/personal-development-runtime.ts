@@ -106,8 +106,16 @@ export async function createPersonalDevelopmentRuntime(config: PersonalDevelopme
       ...(input.allowed_paths === undefined ? {} : { allowedPaths: input.allowed_paths as string[] }) }) };
     const commands: RegisteredDevelopmentCommand[] = config.entries.map(entry => ({ projectRoot: entry.projectRoot, type: entry.type, profile: entry.profile }));
     const gateway = new DevelopmentGateway({ worktrees, commands, codingAgent: provider, codexExecutable: config.codexExecutable });
+    logRefusedProjects(gateway);
     return { gateway, runner, profiles, config, dockerInspector: new DockerEngineInspector(engine.dockerReadTransport()) };
   } catch (error) { await worktrees.close(); throw error; }
+}
+
+/** One line per project that is unavailable because of its Git repository; the service starts without it. */
+export function logRefusedProjects(gateway: Pick<DevelopmentGateway, "refusedAtStartup">): void {
+  for (const project of gateway.refusedAtStartup) {
+    console.warn(JSON.stringify({ event: "development_project_unavailable", time: new Date().toISOString(), ...project }));
+  }
 }
 
 export function developmentPolicyConfiguration(config: PersonalDevelopmentRuntimeConfig): V2PolicyConfiguration {
