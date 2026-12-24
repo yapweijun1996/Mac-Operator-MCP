@@ -1,6 +1,6 @@
 # Mac-Operator-MCP Progress
 
-## Code review of auth, broker and edge: 8 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
+## Code review of auth, broker and edge: 9 OF 14 FINDINGS FIXED AND DEPLOYED — 2026-12-24
 
 | Commit | Change | Live since (+08) |
 |---|---|---|
@@ -21,13 +21,14 @@ Measured on a copy of the live ledger (101,299 events): one append went from 46 
 Rollback: `0eb2945` changes no stored data. The first automatic pruning ran at the 16:05 start, so a release older than
 `dd354bc` refuses this ledger; going back that far needs the backup taken before that start and loses everything recorded since.
 
-Fixed, not deployed: replacing a file no longer drops its permission bits. This changes the native addon, so its deployment
-must also run `npm run build:native --workspace @mac-operator/broker`.
+`7f4b8ac`, live since 16:22: replacing a file no longer drops its permission bits. The deployment also rebuilt the native
+addon. The deployed build kept mode 755 on a scratch repository. The two live tools were not exercised end to end, because
+every write needs an owner approval. The request records kept on this installation show no successful write by either tool.
 
 Open, not started: a patch over several files can stop half applied; terminal
 sessions whose final save fails keep their slots; the limit on hung reads misses reads that are still waiting, and blocks the
-tool until a restart once reached; one deleted worktree folder breaks the worktree list. 11 old jobs are left for recovery at
-the next restart.
+tool until a restart once reached; one deleted worktree folder breaks the worktree list. The recovery of old jobs
+finished at the 16:22 start.
 
 ## Audit ledger full, every request refused: FIXED AND DEPLOYED — 2026-12-24
 
