@@ -8,7 +8,8 @@ Suite on Node 24: 2,479 passed, 19 skipped, 0 failed.
 
 `9d80713` is live since about 14:40 +08 (about 13 s offline). `macmon` 0.12.3 was installed on this Mac and the new probe
 script copied to the M4. After the start `mac_health` and a `host=m4` summary succeeded, and no `HOST_ALERT` was logged
-over two check intervals. No alert has been seen on screen yet, and the new `usage` fields have not been read through MCP.
+over two check intervals. Later the same day, a new session read `usage` through MCP for both Macs: CPU and GPU
+temperatures and SMART for two SSDs on each, all `verified` with 0 media errors. No alert has been seen on screen yet.
 Backup: `MacOperator-backups/host-health-20261226-144020` (previous build `d898d50`); the old M4 script is beside the
 new one as `host-probe.sh.before-sensors`.
 
