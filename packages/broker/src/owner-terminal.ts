@@ -21,6 +21,8 @@ export interface OwnerTerminalRequest {
 export interface OwnerTerminalControl {
   timeoutMs: number;
   shouldCancel: () => boolean;
+  /** Called right before the shell is spawned; until then the command is known not to have run. */
+  onBeforeSpawn?: () => void;
   onProcessStarted?: (snapshot: ProcessOwnershipSnapshot) => void;
   onProcessOwnershipChanged?: (snapshot: ProcessOwnershipSnapshot) => void;
 }
@@ -69,6 +71,7 @@ export class PersonalOwnerTerminalExecutor implements OwnerTerminalExecutor {
       stdin: `export PATH=${shellQuote(ownerTerminalPath(homedir()))} TMPDIR=/tmp\ncd -- ${shellQuote(cwd)} || exit 125\n${request.command}\n`, timeoutMs: Math.min(request.timeoutMs, control.timeoutMs), outputCapBytes: 131_072,
       environment: { HOME: homedir(), LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", TERM: "dumb" },
       shouldCancel: control.shouldCancel,
+      ...(control.onBeforeSpawn ? { beforeSpawn: control.onBeforeSpawn } : {}),
       ...(control.onProcessStarted ? { onStarted: control.onProcessStarted } : {}),
       ...(control.onProcessOwnershipChanged ? { onOwnershipChanged: control.onProcessOwnershipChanged } : {}) });
   }

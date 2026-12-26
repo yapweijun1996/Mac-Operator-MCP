@@ -214,3 +214,59 @@ test("Broker owner terminal requires scope and delegation, audits before executi
 
   } finally { await broker.close(); store.close(); key.fill(0); await rm(root, { recursive: true, force: true }); }
 });
+
+test("a terminal command that never started is recorded as failed, not unknown", { skip: !supported }, async () => {
+  const root = await realpath(await mkdtemp("/tmp/owner-terminal-unstarted-"));
+  const store = new BrokerStore(join(root, "broker.sqlite"), { runtimeFence: true });
+  const key = randomBytes(32);
+  const base = createDefaultPolicy("edge-1", true, ["mac.terminal.exec"], ["edge-key-1"]);
+  const policy = { ...base, killSwitches: { ...base.killSwitches, mutations: false },
+    tools: new Map(base.tools).set("mac_terminal_exec", { ...base.tools.get("mac_terminal_exec")!, enabled: true }),
+    targetRules: [...base.targetRules, { ruleId: "owner-terminal", effect: "allow" as const, principalId: "principal-1",
+      scope: "mac.terminal.exec" as const, target: { kind: "host" as const, reference: "owner-terminal" } }] };
+  const broker = new Broker({ store, policy, ownerTerminalExecutor: new PersonalOwnerTerminalExecutor({ enabled: true }),
+    edgeAuthenticationKeys: new EdgeKeyring([{ edgeId: "edge-1", keyId: "edge-key-1", key, notBeforeMs: Date.now() - 60000, expiresAtMs: Date.now() + 300000 }]),
+    authorizeOwnerTerminal: async operation => {
+      const now = Date.now();
+      store.issueApproval({ approvalId: `approval:${operation.requestId}`, approverPrincipalId: "owner-delegate",
+        requestingPrincipalId: operation.principalId, tool: operation.tool, contractVersion: operation.contractVersion,
+        targetKind: operation.targetKind, targetRef: operation.targetRef, payloadDigest: operation.payloadDigest,
+        policyVersion: operation.policyVersion, approvalClass: "trusted_profile", unattended: true,
+        issuedAtMs: now, expiresAtMs: now + 30000, useLimit: 1 });
+      return true;
+    } });
+  let sequence = 0;
+  const call = (argumentsValue: Record<string, unknown>) => {
+    const now = Date.now(); sequence += 1;
+    return broker.handle(signRequest({ protocolVersion: "0.1", requestId: `unstarted-${sequence}`, contractVersion: "0.1",
+      tool: "mac_terminal_exec", arguments: argumentsValue, principal: { principalId: "principal-1", sessionId: "session-1", issuer: "test-issuer",
+        audience: "mac-operator-broker", scopes: ["mac.terminal.exec"], issuedAtMs: now - 1000, expiresAtMs: now + 120000, edgeId: "edge-1" },
+      timestampMs: now, nonce: `unstarted-nonce-${sequence}`, policyAudience: "mac-operator-broker", policyVersion: policy.version,
+      authenticationKeyId: "edge-key-1" }, key));
+  };
+  const assertNeverStarted = async (args: Record<string, unknown>, resultClass: string) => {
+    const refused = await call(args);
+    assert.equal(refused.result_class, resultClass, JSON.stringify(refused));
+    if (!refused.ok) assert.match(refused.error.message, /did not start.*new idempotency_key/u);
+    const job = store.ownedJobByIdempotencyKey(args.idempotency_key as string, "principal-1")!;
+    assert.equal(job.state, "failed");
+    assert.equal(job.exitCode, null);
+    assert.match(job.stderr, /did not start/u);
+    const replay = await call(args);
+    assert.equal(replay.ok, true, JSON.stringify(replay));
+    if (replay.ok) assert.equal((replay.data as { state: string }).state, "failed");
+  };
+  try {
+    await assertNeverStarted({ command: "printf no", cwd: join(root, "missing"), idempotency_key: "missing-cwd" }, "TARGET_NOT_FOUND");
+    const busy = [1, 2].map(index => call({ command: `printf started > busy-${index}; sleep 3`, cwd: root, idempotency_key: `busy-${index}` }));
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      try { await readFile(join(root, "busy-1")); await readFile(join(root, "busy-2")); break; } catch {}
+      await delay(10);
+    }
+    await assertNeverStarted({ command: "printf no > third", cwd: root, idempotency_key: "over-capacity" }, "CONFLICT");
+    await assert.rejects(readFile(join(root, "third")), { code: "ENOENT" });
+    for (const result of await Promise.all(busy)) assert.equal(result.ok, true, JSON.stringify(result));
+    // The same startup ledger check a restart runs must accept a failed Job that never had a process.
+    new BrokerStore(join(root, "broker.sqlite")).close();
+  } finally { await broker.close(); store.close(); key.fill(0); await rm(root, { recursive: true, force: true }); }
+});

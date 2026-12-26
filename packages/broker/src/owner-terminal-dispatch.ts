@@ -37,9 +37,11 @@ export async function dispatchOwnerTerminal(options: {
       : store.updateJobProcessOwnership(job.jobId, request.principal.principalId, job.revision, metadata, options.lease!, now());
   };
   let persisted = false;
+  let spawnAttempted = false;
   try {
     options.assertAuthority();
     const result = await executor.run(terminal, { ...options.control,
+      onBeforeSpawn: () => { spawnAttempted = true; },
       onProcessStarted: snapshot => persist(snapshot, true), onProcessOwnershipChanged: snapshot => persist(snapshot, false) });
     const stdout = redactBoundedText(result.stdout, 65_536);
     const stderr = redactBoundedText(result.stderr, 65_536);
@@ -65,6 +67,16 @@ export async function dispatchOwnerTerminal(options: {
     options.assertAuthority();
     return makeResult(false);
   } catch (error) {
+    if (!persisted && !spawnAttempted) {
+      // Nothing was spawned, so the outcome is known: the Job must not be left as `unknown`.
+      const reason = error instanceof BrokerError ? error : new BrokerError("EXECUTION_FAILED", "Terminal command could not be prepared");
+      const notice = `${reason.message}; the command did not start, so retry with a new idempotency_key`;
+      const current = store.ownedJob(job.jobId, request.principal.principalId);
+      if (current?.state === "running") store.finishJob(job.jobId, request.principal.principalId, current.revision,
+        { state: current.cancelRequested ? "cancelled" : "failed", resultClass: current.cancelRequested ? "denied" : "failed",
+          finishedAtMs: now(), stderr: redactBoundedText(notice, 65_536).text }, options.lease, now());
+      throw new BrokerError(reason.errorClass, notice, reason.retryable);
+    }
     if (!persisted) {
       const current = store.ownedJob(job.jobId, request.principal.principalId);
       if (current?.state === "running") store.finishJob(job.jobId, request.principal.principalId, current.revision,
