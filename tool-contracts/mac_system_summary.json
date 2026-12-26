@@ -25,7 +25,7 @@
   "implementation_status": "planned",
   "purpose": "return bounded macOS version, architecture, CPU, memory, uptime and load facts, optionally with current usage, for this Mac or the owner-configured second Mac.",
   "input_summary": "include_load?:boolean, host?:local|m4, include_usage?:boolean.",
-  "output_summary": "sanitized system summary; usage has CPU, memory, swap, GPU and volume capacity.",
+  "output_summary": "sanitized system summary; usage has CPU, memory, swap, GPU, temperatures, volume capacity and SSD SMART health.",
   "input_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "mac_system_summary input",
@@ -196,10 +196,64 @@
                     "free_bytes"
                   ]
                 }
+              },
+              "cpu_temperature_c": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 150
+              },
+              "gpu_temperature_c": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 150
+              },
+              "disks": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 32,
+                "uniqueItems": false,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 16
+                    },
+                    "smart_status": {
+                      "enum": [
+                        "verified",
+                        "failing",
+                        "unknown"
+                      ]
+                    },
+                    "temperature_c": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 150
+                    },
+                    "percentage_used": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    },
+                    "media_errors": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 999999999999
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "smart_status"
+                  ]
+                }
               }
             },
             "required": [
-              "volumes"
+              "volumes",
+              "disks"
             ]
           }
         },

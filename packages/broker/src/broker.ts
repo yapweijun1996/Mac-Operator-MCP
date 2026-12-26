@@ -6877,7 +6877,16 @@ function hostUsageData(usage: HostUsage) {
     ...(usage.swapUsedBytes === undefined ? {} : { swap_used_bytes: usage.swapUsedBytes }),
     ...(usage.swapTotalBytes === undefined ? {} : { swap_total_bytes: usage.swapTotalBytes }),
     ...(usage.gpuUsedPercent === undefined ? {} : { gpu_used_percent: usage.gpuUsedPercent }),
-    volumes: usage.volumes.map((volume) => ({ mount: volume.mount, total_bytes: volume.totalBytes, free_bytes: volume.freeBytes }))
+    volumes: usage.volumes.map((volume) => ({ mount: volume.mount, total_bytes: volume.totalBytes, free_bytes: volume.freeBytes })),
+    ...(usage.cpuTemperatureC === undefined ? {} : { cpu_temperature_c: usage.cpuTemperatureC }),
+    ...(usage.gpuTemperatureC === undefined ? {} : { gpu_temperature_c: usage.gpuTemperatureC }),
+    disks: usage.disks.map((disk) => ({
+      device: disk.device,
+      smart_status: disk.smartStatus,
+      ...(disk.temperatureC === undefined ? {} : { temperature_c: disk.temperatureC }),
+      ...(disk.percentageUsed === undefined ? {} : { percentage_used: disk.percentageUsed }),
+      ...(disk.mediaErrors === undefined ? {} : { media_errors: disk.mediaErrors })
+    }))
   };
 }
 

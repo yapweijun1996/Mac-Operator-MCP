@@ -679,7 +679,7 @@ test("host=m4 reads the second Mac and keeps local reads unchanged", async () =>
       async summary(host) {
         calls.push(`summary:${host}`);
         return { osVersion: "macOS 27.0.1", architecture: "arm64", cpuCount: 10, memoryBytes: 1024, uptimeSeconds: 60,
-          load: { one: 1, five: 1, fifteen: 1 }, usage: { gpuUsedPercent: 5, volumes: [{ mount: "/Volumes/Disk", totalBytes: 10, freeBytes: 4 }] } };
+          load: { one: 1, five: 1, fifteen: 1 }, usage: { gpuUsedPercent: 5, cpuTemperatureC: 50, volumes: [{ mount: "/Volumes/Disk", totalBytes: 10, freeBytes: 4 }], disks: [{ device: "/dev/disk0", smartStatus: "verified", temperatureC: 40 }] } };
       },
       async remoteProcesses(limit, sort) {
         calls.push(`processes:${limit}:${sort}`);
@@ -693,7 +693,7 @@ test("host=m4 reads the second Mac and keeps local reads unchanged", async () =>
     const summary = await call("host-summary", "mac_system_summary", { host: "m4", include_usage: true }, "mac.system.read");
     assert.ok(summary.ok, JSON.stringify(summary));
     assert.deepEqual(summary.data, { host: "m4", os_version: "macOS 27.0.1", architecture: "arm64", cpu_count: 10, memory_bytes: 1024, uptime_seconds: 60,
-      usage: { gpu_used_percent: 5, volumes: [{ mount: "/Volumes/Disk", total_bytes: 10, free_bytes: 4 }] } });
+      usage: { gpu_used_percent: 5, volumes: [{ mount: "/Volumes/Disk", total_bytes: 10, free_bytes: 4 }], cpu_temperature_c: 50, disks: [{ device: "/dev/disk0", smart_status: "verified", temperature_c: 40 }] } });
     const processes = await call("host-processes", "mac_process_list", { host: "m4", limit: 3, sort: "memory" }, "mac.process.read");
     assert.ok(processes.ok, JSON.stringify(processes));
     assert.equal((processes.data as { host: string }).host, "m4");

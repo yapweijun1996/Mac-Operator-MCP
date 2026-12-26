@@ -48,6 +48,15 @@ test("probe summary omits readings it could not take and rejects missing facts",
   assert.throws(() => parseSummary(SUMMARY.replace("cpu_count=10", "cpu_count=")), /no valid cpu_count/u);
 });
 
+test("probe summary parses temperatures and SSD health and ignores silent sensors", () => {
+  const extra = 'disk=/dev/disk0|Verified|temp:64 used:2 errors:0 \ndisk=/dev/disk4|Not Supported|\ndisk=oops|Verified|\nsensors="temp":{"cpu_temp_avg":56.015,"gpu_temp_avg":0.0}\n';
+  const { usage } = parseSummary(SUMMARY + extra);
+  assert.deepEqual(usage.disks, [{ device: "/dev/disk0", smartStatus: "verified", temperatureC: 64, percentageUsed: 2, mediaErrors: 0 }, { device: "/dev/disk4", smartStatus: "unknown" }]);
+  assert.equal(usage.cpuTemperatureC, 56);
+  assert.equal(usage.gpuTemperatureC, undefined);
+  assert.deepEqual(parseSummary(SUMMARY).usage.disks, []);
+});
+
 test("probe processes are sorted, bounded and carry no arguments", () => {
   const output = "    1     0   0.0  15152 /sbin/launchd\n  201   501 250.0 2048 /Applications/My App.app/Contents/MacOS/My App\n  300   501  3.0 9999999 /usr/bin/python3\n";
   const byCpu = parseProcesses(output, 2, "cpu");

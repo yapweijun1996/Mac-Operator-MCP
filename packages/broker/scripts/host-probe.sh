@@ -19,6 +19,21 @@ summary)
   echo "memory_free=$(memory_pressure -Q | tail -1)"
   echo "gpu=$(ioreg -r -d 1 -c IOAccelerator | grep -o '"Device Utilization %"=[0-9]*' | head -1)"
   df -klP | sed -n '2,$s/^/volume=/p'
+  # SSD health and temperatures. smartctl and macmon are optional Homebrew tools; neither needs root.
+  for disk in $(diskutil list physical | sed -n 's|^\(/dev/disk[0-9]*\) .*|\1|p'); do
+    status=$(diskutil info "$disk" | sed -n 's/.*SMART Status: *//p')
+    details=""
+    if [ -x /opt/homebrew/bin/smartctl ]; then
+      details=$(/opt/homebrew/bin/smartctl -A "$disk" 2>/dev/null | awk -F': *' '
+        /^Temperature:/ { split($2, t, " "); printf "temp:%s ", t[1] }
+        /^Percentage Used:/ { sub(/%/, "", $2); printf "used:%s ", $2 }
+        /^Media and Data Integrity Errors:/ { gsub(/,/, "", $2); printf "errors:%s ", $2 }')
+    fi
+    echo "disk=$disk|$status|$details"
+  done
+  if [ -x /opt/homebrew/bin/macmon ]; then
+    echo "sensors=$(/opt/homebrew/bin/macmon pipe -s 1 -i 200 2>/dev/null | grep -o '"temp":{[^}]*}')"
+  fi
   ;;
 processes)
   ps -axo pid=,uid=,pcpu=,rss=,comm=

@@ -25,6 +25,17 @@ export interface HostUsage {
   swapTotalBytes?: number;
   gpuUsedPercent?: number;
   volumes: readonly { mount: string; totalBytes: number; freeBytes: number }[];
+  cpuTemperatureC?: number;
+  gpuTemperatureC?: number;
+  disks: readonly DiskHealth[];
+}
+
+export interface DiskHealth {
+  device: string;
+  smartStatus: "verified" | "failing" | "unknown";
+  temperatureC?: number;
+  percentageUsed?: number;
+  mediaErrors?: number;
 }
 
 export interface HostSummary extends SystemSummary {
@@ -149,12 +160,16 @@ export function parseRemoteHostConfig(value: unknown): RemoteHostConfig {
 export function parseSummary(output: string): HostSummary {
   const fields = new Map<string, string>();
   const volumes: { mount: string; totalBytes: number; freeBytes: number }[] = [];
+  const disks: DiskHealth[] = [];
   for (const line of output.split("\n")) {
     const separator = line.indexOf("=");
     if (separator < 1) continue;
     const key = line.slice(0, separator);
     const value = line.slice(separator + 1);
-    if (key !== "volume") fields.set(key, value);
+    if (key === "disk") {
+      const disk = parseDisk(value);
+      if (disk !== undefined && disks.length < MAX_VOLUMES) disks.push(disk);
+    } else if (key !== "volume") fields.set(key, value);
     else {
       const volume = parseVolume(value);
       if (volume !== undefined && volumes.length < MAX_VOLUMES) volumes.push(volume);
@@ -185,9 +200,36 @@ export function parseSummary(output: string): HostSummary {
       ...(memoryFree === undefined ? {} : { memoryFreePercent: percent(Number(memoryFree)) }),
       ...(swap === null ? {} : { swapTotalBytes: megabytes(swap[1]!), swapUsedBytes: megabytes(swap[2]!) }),
       ...(gpu === undefined ? {} : { gpuUsedPercent: percent(Number(gpu)) }),
-      volumes
+      volumes,
+      disks,
+      ...temperature("cpuTemperatureC", /"cpu_temp_avg":([\d.]+)/u.exec(fields.get("sensors") ?? "")?.[1]),
+      ...temperature("gpuTemperatureC", /"gpu_temp_avg":([\d.]+)/u.exec(fields.get("sensors") ?? "")?.[1])
     }
   };
+}
+
+function parseDisk(line: string): DiskHealth | undefined {
+  const [device, status, details = ""] = line.split("|");
+  if (device === undefined || !/^\/dev\/disk\d{1,3}$/u.test(device)) return undefined;
+  const reading = (name: string): number | undefined => {
+    const value = new RegExp(`(?:^| )${name}:(\\d{1,12})(?: |$)`, "u").exec(details)?.[1];
+    return value === undefined ? undefined : Number(value);
+  };
+  const used = reading("used");
+  const errors = reading("errors");
+  return {
+    device,
+    smartStatus: status === "Verified" ? "verified" : status === "Failing" ? "failing" : "unknown",
+    ...temperature("temperatureC", reading("temp")),
+    ...(used === undefined ? {} : { percentageUsed: Math.min(255, used) }),
+    ...(errors === undefined ? {} : { mediaErrors: errors })
+  };
+}
+
+/** A reading outside 1..150 °C means the sensor did not answer, so it is omitted. */
+function temperature<Name extends string>(name: Name, value: string | number | undefined): { [key in Name]?: number } {
+  const degrees = Number(value);
+  return (Number.isFinite(degrees) && degrees >= 1 && degrees <= 150 ? { [name]: Math.round(degrees * 10) / 10 } : {}) as { [key in Name]?: number };
 }
 
 /** `df -klP`: filesystem, 1024-blocks, used, available, capacity, mount point (which may contain spaces). */

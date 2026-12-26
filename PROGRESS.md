@@ -1,5 +1,11 @@
 # Mac-Operator-MCP Progress
 
+## Second-Mac health: temperatures, SSD SMART and alerts: NOT DEPLOYED — 2026-12-26
+
+`usage` adds `disks` (SMART, temperature, wear, media errors) and CPU/GPU temperature where `macmon` is installed. The service
+checks each Mac every five minutes and notifies on this Mac after two bad readings; limits are in `docs/host-monitoring.md`.
+Suite on Node 24: 2,479 passed, 19 skipped, 0 failed.
+
 ## Second-Mac monitoring in the existing tools: DEPLOYED — 2026-12-26
 
 `17374dc` is live from `~/MacOperator-app` since about 14:20 +08, about 14 s offline. `mac_system_summary` takes `host`

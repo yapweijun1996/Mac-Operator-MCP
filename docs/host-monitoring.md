@@ -33,6 +33,16 @@ Process lists carry executable paths but no command arguments.
 
 Paths in the file must be absolute.
 
+## Temperatures, SSD health and alerts
+
+`usage.disks` carries each physical disk's SMART status, and with Homebrew `smartmontools` also temperature, wear and
+media errors. CPU and GPU temperatures need Homebrew `macmon`; without it they are omitted. Neither needs root.
+
+The service checks each configured Mac every five minutes and shows a notification on this Mac when two checks in a row
+find: a volume under 10% free, 4 GiB or more of swap, an SSD at 75 °C or more, a CPU at 100 °C or more, a failing SMART
+status or media errors, or a Mac that cannot be read. The same problem is repeated at most every six hours. Each alert is
+also written to `service.log` as `HOST_ALERT`. Alerts only report; nothing is stopped or changed.
+
 Without the file, `host=m4` returns `UNSUPPORTED_CAPABILITY`; an invalid file only disables it. To withdraw access,
 remove the line from `authorized_keys` on the second Mac.
 

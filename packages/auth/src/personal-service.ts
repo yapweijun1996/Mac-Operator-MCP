@@ -24,6 +24,7 @@ import { configureIssuerNetwork } from "./issuer-network.js";
 import { enableConnectionDiagnostics } from "./connection-diagnostics.js";
 import { describeStartupFailure } from "./startup-diagnostics.js";
 import { AUDIT_PRUNE_MIN_EVENTS, AUDIT_RETAIN_EVENTS, createAuditCapacityMonitor } from "./audit-capacity-monitor.js";
+import { createHostAlertMonitor } from "./host-alert-monitor.js";
 import { createDiskSpaceMonitor } from "./disk-space-monitor.js";
 import { createStuckReadRestart } from "./stuck-read-restart.js";
 import { createThreadpoolWatchdog } from "./threadpool-watchdog.js";
@@ -181,6 +182,7 @@ async function start(root: string) {
   // processes exit when their IPC channel to this supervisor disconnects.
   const threadpool = createThreadpoolWatchdog({ onStarved: () => process.kill(process.pid, "SIGKILL") });
   let stuckReads: ReturnType<typeof createStuckReadRestart> | undefined;
+  let hostAlerts: ReturnType<typeof createHostAlertMonitor> | undefined;
   try {
     diskSpace.start();
     threadpool.start();
@@ -247,7 +249,12 @@ async function start(root: string) {
     } catch {
       console.warn("REMOTE_HOST_UNAVAILABLE: remote-host.json is invalid or not owner-only");
     }
-    broker = new Broker({ store, policy: verified.policy, hostMonitor: new ProbeHostMonitor(remoteHost), ordinaryGuiApplications: config.guiAccess === "desktop",
+    const hostMonitor = new ProbeHostMonitor(remoteHost);
+    hostAlerts = createHostAlertMonitor({ hosts: remoteHost ? ["local", "m4"] : ["local"],
+      read: host => hostMonitor.summary(host, { timeoutMs: 15_000, shouldCancel: () => stopping }),
+      notify: text => notifyOwner("Mac Operator: check your Mac", text) });
+    hostAlerts.start();
+    broker = new Broker({ store, policy: verified.policy, hostMonitor, ordinaryGuiApplications: config.guiAccess === "desktop",
       ...(developmentRuntime ? { developmentGateway: developmentRuntime.gateway, taskProfileRegistry: developmentRuntime.profiles,
         taskRunner: developmentRuntime.runner,
         ...(config.dockerReadAccess ? { dockerInspector: developmentRuntime.dockerInspector } : {}), authorizeDevelopment: operation => approvalIssuerRuntime === undefined ? Promise.resolve(false) :
@@ -358,7 +365,7 @@ async function start(root: string) {
     console.log(`Personal ${config.grantProfile} supervisor running; capabilities: ${expectedTools.join(", ")}.`);
     await stopped;
   } finally {
-    diskSpace.stop(); auditCapacity?.stop(); threadpool.stop(); stuckReads?.stop();
+    diskSpace.stop(); hostAlerts?.stop(); auditCapacity?.stop(); threadpool.stop(); stuckReads?.stop();
     try { browserApprovalController?.sessions.close(); } catch { failed = true; }
     stopping = true;
     for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
