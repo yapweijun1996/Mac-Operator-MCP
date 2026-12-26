@@ -1,5 +1,16 @@
 # Mac-Operator-MCP Progress
 
+## Unstarted terminal commands recorded as failed: DEPLOYED — 2026-12-26
+
+`462af92` is live from `~/MacOperator-app` since 13:50 +08, about 15 s offline. A `mac_terminal_exec` refused before the shell
+was spawned (missing `cwd`, no free process slot) was saved as an `unknown` Job; it is now `failed` with the reason. Full
+suite on Node 24 before the commit: 2,468 passed, 19 skipped, 0 failed. After the start, `mac_health`, a terminal command, a
+missing-`cwd` refusal and its same-key replay behaved as expected; the capacity case was checked by the test only.
+
+The clone was fast-forwarded from the local checkout, not from GitHub: `462af92` and this entry are not pushed. Backup:
+`MacOperator-backups/terminal-unstarted-20261226-134952` (previous build `1db5233`). Node 26, the default `node` on this
+Mac, fails the terminal tests on unchanged code; use `/opt/homebrew/opt/node@24`.
+
 ## Running code moved out of ~/Documents: DEPLOYED — 2026-12-24
 
 The service runs from `~/MacOperator-app` (clone of `main` at `1db5233`), live since 22:38 +08, about 7 s offline. Before the
