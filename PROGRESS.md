@@ -1,10 +1,17 @@
 # Mac-Operator-MCP Progress
 
-## Second-Mac monitoring in the existing tools: NOT DEPLOYED — 2026-12-26
+## Second-Mac monitoring in the existing tools: DEPLOYED — 2026-12-26
 
-`mac_system_summary` takes `host` (`local`/`m4`) and `include_usage`; `mac_process_list` takes `host`. See `docs/host-monitoring.md`. No new tool or scope.
-Full suite under Node 24: 2,495 tests, 2,476 passed, 19 skipped, 0 failed. On the M4 a dedicated key is installed that can only run the probe script; arbitrary commands were refused, and the built module read both Macs in about 1.5 s each.
-Still open: `remote-host.json` is not written into the service data directory, the change is uncommitted and undeployed, and no MCP client call or LaunchAgent local-network access has been tried.
+`17374dc` is live from `~/MacOperator-app` since about 14:20 +08, about 14 s offline. `mac_system_summary` takes `host`
+(`local`/`m4`) and `include_usage`; `mac_process_list` takes `host`. See `docs/host-monitoring.md`. No new tool or scope.
+Suite on Node 24 before the commit: 2,476 passed, 19 skipped, 0 failed.
+
+Live through MCP: `mac_health`, the local summary, `host=m4` summary and `host=m4` process list. `include_usage` was not
+tried through MCP (the calling client still had the old input schema and sent the boolean as text); the deployed module
+read usage for both Macs when run from a shell. The M4 key can only run the probe script. Backup:
+`MacOperator-backups/host-monitoring-20261226-141955` (previous build `462af92`). Not pushed.
+
+Known wording defect: the audit evidence for a `host=m4` process list still says "native metadata".
 
 ## Unstarted terminal commands recorded as failed: DEPLOYED — 2026-12-26
 
