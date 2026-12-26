@@ -11,7 +11,7 @@ tried through MCP (the calling client still had the old input schema and sent th
 read usage for both Macs when run from a shell. The M4 key can only run the probe script. Backup:
 `MacOperator-backups/host-monitoring-20261226-141955` (previous build `462af92`). Not pushed.
 
-Known wording defect: the audit evidence for a `host=m4` process list still says "native metadata".
+The audit evidence for a `host=m4` process list said "native metadata"; fixed in source, ships with the next deploy.
 
 ## Unstarted terminal commands recorded as failed: DEPLOYED — 2026-12-26
 

@@ -2842,7 +2842,9 @@ export class Broker {
             required: false,
             status: "verified",
             strategy: "bounded_process_result_validation",
-            evidence: { summary: "Process inventory was collected through bounded native metadata and redacted owner identity" }
+            evidence: { summary: host === "local"
+              ? "Process inventory was collected through bounded native metadata and redacted owner identity"
+              : "Process inventory of the second Mac was read over SSH as bounded ps output without command arguments" }
           },
           truncated: inventory.truncated,
           auditTarget: "process:all",

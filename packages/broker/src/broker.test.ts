@@ -697,6 +697,7 @@ test("host=m4 reads the second Mac and keeps local reads unchanged", async () =>
     const processes = await call("host-processes", "mac_process_list", { host: "m4", limit: 3, sort: "memory" }, "mac.process.read");
     assert.ok(processes.ok, JSON.stringify(processes));
     assert.equal((processes.data as { host: string }).host, "m4");
+    assert.match(JSON.stringify(processes.verification.evidence), /second Mac was read over SSH/u);
     const local = await call("host-local", "mac_system_summary", {}, "mac.system.read");
     assert.ok(local.ok, JSON.stringify(local));
     assert.equal("host" in (local.data as object) || "usage" in (local.data as object), false);
