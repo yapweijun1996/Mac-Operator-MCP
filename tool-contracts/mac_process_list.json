@@ -10,7 +10,7 @@
   "normalized_target_type": "process_set",
   "timeout_ms": 5000,
   "output_cap_bytes": 262144,
-  "network_policy": "none",
+  "network_policy": "explicit_provisioned_allowlist",
   "filesystem_policy": "none",
   "secret_policy": "redact_env_args",
   "approval_policy": "trusted_read",
@@ -23,8 +23,8 @@
   "audit_class": "observe",
   "tool_delivery_wave": "wave_2",
   "implementation_status": "planned",
-  "purpose": "bounded process inventory.",
-  "input_summary": "limit?:1..500, sort?:cpu|memory|pid|name.",
+  "purpose": "bounded process inventory of this Mac or the owner-configured second Mac.",
+  "input_summary": "limit?:1..500, sort?:cpu|memory|pid|name, host?:local|m4.",
   "output_summary": "PID, executable identity, CPU/memory and safe owner metadata.",
   "input_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -43,6 +43,12 @@
           "memory",
           "pid",
           "name"
+        ]
+      },
+      "host": {
+        "enum": [
+          "local",
+          "m4"
         ]
       }
     },
@@ -73,7 +79,9 @@
       "tool": {
         "const": "mac_process_list"
       },
-      "result_class": { "const": "SUCCEEDED" },
+      "result_class": {
+        "const": "SUCCEEDED"
+      },
       "data": {
         "type": "object",
         "additionalProperties": false,
@@ -126,6 +134,12 @@
                 "memory_bytes"
               ]
             }
+          },
+          "host": {
+            "enum": [
+              "local",
+              "m4"
+            ]
           }
         },
         "required": [

@@ -82,6 +82,7 @@ export * from "./privileged-package-install.js";
 export * from "./privileged-power.js";
 export * from "./privileged-helper-adapters.js";
 export * from "./system-inspector.js";
+export * from "./host-monitor.js";
 export * from "./network-inspector.js";
 export * from "./network-proxy.js";
 export * from "./process-inspector.js";

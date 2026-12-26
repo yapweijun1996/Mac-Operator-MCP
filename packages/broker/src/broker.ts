@@ -48,6 +48,7 @@ import { isPolicyQueryTargetReference } from "./target-authority.js";
 import { DESKTOP_APP_ID, desktopDeniedApplications, desktopDisplayHint } from "./desktop-ui.js";
 import { PolicyManager } from "./policy-loader.js";
 import { parseBrokerRequest, parseBrokerRevocationEvent } from "./request-validator.js";
+import { MONITORED_HOSTS, ProbeHostMonitor, type HostMonitor, type HostUsage, type MonitoredHost } from "./host-monitor.js";
 import { FilesystemInspector, normalizeProjectTypes, type FilesystemPathPlan, type SafeWritePostcondition, type TemporaryWriteCleanupResult, type UnlinkRecoveryResult } from "./filesystem-inspector.js";
 import type { FilesystemPatchResult } from "./filesystem-patch.js";
 import { WorkerFilesystemExecutor, type FilesystemExecutor } from "./filesystem-executor.js";
@@ -139,6 +140,8 @@ export interface BrokerOptions {
   now?: () => number;
   filesystemExecutor?: FilesystemExecutor;
   processExecutor?: ProcessExecutor;
+  /** Usage probe; carries the owner's second-Mac configuration when there is one. */
+  hostMonitor?: HostMonitor;
   /** Shared Broker-owned OS process authority for default adapters. */
   processSupervisor?: ProcessSupervisor;
   serviceInspector?: ServiceInspector;
@@ -261,6 +264,7 @@ export class Broker {
   private readonly now: () => number;
   private readonly filesystemExecutor: FilesystemExecutor;
   private readonly processExecutor: ProcessExecutor;
+  private readonly hostMonitor: HostMonitor;
   private readonly processSupervisor: ProcessSupervisor;
   /** Separate authority so Docker cannot inherit ordinary pathname execution. */
   private readonly dockerProcessSupervisor: ProcessSupervisor | undefined;
@@ -341,6 +345,7 @@ export class Broker {
       ],
       trustedUserOwnedExecutablePaths: [...DOCKER_EXECUTABLE_CANDIDATES, guiLauncherExecutable]
     });
+    this.hostMonitor = options.hostMonitor ?? new ProbeHostMonitor(undefined, this.processSupervisor);
     this.serviceInspector = options.serviceInspector ?? new LaunchdServiceInspector(this.processSupervisor);
     this.logInspector = options.logInspector ?? new MacLogInspector(this.processSupervisor);
     this.gitInspector = options.gitInspector ?? new GitStatusInspector(this.processSupervisor, options.developmentGateway?.worktrees.resolveGitMetadata);
@@ -2351,18 +2356,25 @@ export class Broker {
         };
       }
       case "mac_system_summary": {
-        assertExactArguments(request.arguments, ["include_load"]);
+        assertExactArguments(request.arguments, ["include_load", "host", "include_usage"]);
         const includeLoad = request.arguments.include_load ?? false;
         if (typeof includeLoad !== "boolean") throw new BrokerError("PRECONDITION_FAILED", "include_load must be a boolean");
-        const summary = inspectSystem(includeLoad);
+        const includeUsage = request.arguments.include_usage ?? false;
+        if (typeof includeUsage !== "boolean") throw new BrokerError("PRECONDITION_FAILED", "include_usage must be a boolean");
+        const host = monitoredHost(request.arguments.host);
+        const probe = host === "local" && !includeUsage ? undefined
+          : await this.hostMonitor.summary(host, this.executionControl(request, execution.target, toolPolicy.timeoutMs));
+        const summary = host === "local" ? inspectSystem(includeLoad) : probe!;
         return {
           data: {
+            ...(request.arguments.host === undefined ? {} : { host }),
             os_version: summary.osVersion,
             architecture: summary.architecture,
             cpu_count: summary.cpuCount,
             memory_bytes: summary.memoryBytes,
             uptime_seconds: summary.uptimeSeconds,
-            ...(summary.load ? { load: summary.load } : {})
+            ...(includeLoad && summary.load ? { load: summary.load } : {}),
+            ...(includeUsage ? { usage: hostUsageData(probe!.usage) } : {})
           },
           verification: { required: false, status: "verified", strategy: "bounded_system_result_validation" }
         };
@@ -2805,15 +2817,18 @@ export class Broker {
         };
       }
       case "mac_process_list": {
-        assertExactArguments(request.arguments, ["limit", "sort"]);
+        assertExactArguments(request.arguments, ["limit", "sort", "host"]);
         validateProcessArguments(request.arguments);
-        const inventory = await this.processExecutor.list(
-          (request.arguments.limit ?? 100) as number,
-          (request.arguments.sort ?? "pid") as "cpu" | "memory" | "pid" | "name",
-          this.executionControl(request, execution.target, toolPolicy.timeoutMs)
-        );
+        const host = monitoredHost(request.arguments.host);
+        const limit = (request.arguments.limit ?? 100) as number;
+        const sort = (request.arguments.sort ?? "pid") as "cpu" | "memory" | "pid" | "name";
+        const control = this.executionControl(request, execution.target, toolPolicy.timeoutMs);
+        const inventory = host === "local"
+          ? await this.processExecutor.list(limit, sort, control)
+          : await this.hostMonitor.remoteProcesses(limit, sort, control);
         return {
           data: {
+            ...(request.arguments.host === undefined ? {} : { host }),
             processes: inventory.processes.map((process) => ({
               pid: process.pid,
               name: process.name,
@@ -6845,6 +6860,23 @@ function validateStorageAnalysisArguments(argumentsValue: Readonly<Record<string
   if (maxDepth !== undefined && (!Number.isSafeInteger(maxDepth) || (maxDepth as number) < 0 || (maxDepth as number) > 8)) {
     throw new BrokerError("PRECONDITION_FAILED", "max_depth must be an integer between 0 and 8");
   }
+}
+
+function monitoredHost(value: unknown): MonitoredHost {
+  if (value === undefined) return "local";
+  if (!MONITORED_HOSTS.includes(value as MonitoredHost)) throw new BrokerError("PRECONDITION_FAILED", 'host must be "local" or "m4"');
+  return value as MonitoredHost;
+}
+
+function hostUsageData(usage: HostUsage) {
+  return {
+    ...(usage.cpuUsedPercent === undefined ? {} : { cpu_used_percent: usage.cpuUsedPercent }),
+    ...(usage.memoryFreePercent === undefined ? {} : { memory_free_percent: usage.memoryFreePercent }),
+    ...(usage.swapUsedBytes === undefined ? {} : { swap_used_bytes: usage.swapUsedBytes }),
+    ...(usage.swapTotalBytes === undefined ? {} : { swap_total_bytes: usage.swapTotalBytes }),
+    ...(usage.gpuUsedPercent === undefined ? {} : { gpu_used_percent: usage.gpuUsedPercent }),
+    volumes: usage.volumes.map((volume) => ({ mount: volume.mount, total_bytes: volume.totalBytes, free_bytes: volume.freeBytes }))
+  };
 }
 
 function validateProcessArguments(argumentsValue: Readonly<Record<string, unknown>>): void {

@@ -1,5 +1,11 @@
 # Mac-Operator-MCP Progress
 
+## Second-Mac monitoring in the existing tools: NOT DEPLOYED — 2026-12-26
+
+`mac_system_summary` takes `host` (`local`/`m4`) and `include_usage`; `mac_process_list` takes `host`. See `docs/host-monitoring.md`. No new tool or scope.
+Full suite under Node 24: 2,495 tests, 2,476 passed, 19 skipped, 0 failed. On the M4 a dedicated key is installed that can only run the probe script; arbitrary commands were refused, and the built module read both Macs in about 1.5 s each.
+Still open: `remote-host.json` is not written into the service data directory, the change is uncommitted and undeployed, and no MCP client call or LaunchAgent local-network access has been tried.
+
 ## Unstarted terminal commands recorded as failed: DEPLOYED — 2026-12-26
 
 `462af92` is live from `~/MacOperator-app` since 13:50 +08, about 15 s offline. A `mac_terminal_exec` refused before the shell

@@ -15,7 +15,7 @@ import { canonicalJson, sha256 } from "@mac-operator/contracts";
 import { Broker, BrokerStore, BrokerServiceInstanceLock, EdgeKeyring, MacOsNativeBrokerIpcServer,
   capturePeerProcessIdentity, PolicyBundleVerifier, PolicyManager, createDefaultPolicy,
   ApprovalIssuerKeyManager, PersonalOwnerTerminalExecutor, OwnerTerminalSessionManager, provisionAuthenticationKey, writeApprovalIssuerKeyConfig,
-  type SignedPolicyBundle, type PolicyDocument } from "@mac-operator/broker";
+  type SignedPolicyBundle, type PolicyDocument, loadRemoteHostConfig, ProbeHostMonitor, type RemoteHostConfig } from "@mac-operator/broker";
 import { runEdgeServiceMain, validateEdgeServiceStartupConfig, type JwtRevocationContext } from "@mac-operator/edge";
 import { assertPrivateDirectory } from "./store.js";
 import { readAuthFile, runAuthCli } from "./cli.js";
@@ -240,7 +240,14 @@ async function start(root: string) {
     const bundle = JSON.parse(readAuthFile(join(data, "policy.json")).toString()) as SignedPolicyBundle;
     const validity = bundle.payload.trusted_edge_keys[0]!;
     if (developmentConfig) developmentRuntime = await createPersonalDevelopmentRuntime(developmentConfig, config.principalId);
-    broker = new Broker({ store, policy: verified.policy, ordinaryGuiApplications: config.guiAccess === "desktop",
+    // Optional second Mac for the read-only monitoring tools. A bad file disables it, never the service.
+    let remoteHost: RemoteHostConfig | undefined;
+    try {
+      remoteHost = loadRemoteHostConfig(join(data, "remote-host.json"));
+    } catch {
+      console.warn("REMOTE_HOST_UNAVAILABLE: remote-host.json is invalid or not owner-only");
+    }
+    broker = new Broker({ store, policy: verified.policy, hostMonitor: new ProbeHostMonitor(remoteHost), ordinaryGuiApplications: config.guiAccess === "desktop",
       ...(developmentRuntime ? { developmentGateway: developmentRuntime.gateway, taskProfileRegistry: developmentRuntime.profiles,
         taskRunner: developmentRuntime.runner,
         ...(config.dockerReadAccess ? { dockerInspector: developmentRuntime.dockerInspector } : {}), authorizeDevelopment: operation => approvalIssuerRuntime === undefined ? Promise.resolve(false) :

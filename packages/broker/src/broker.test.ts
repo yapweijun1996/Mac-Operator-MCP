@@ -665,6 +665,52 @@ test("mac_process_list returns bounded redacted process metadata", async () => {
   }
 });
 
+test("host=m4 reads the second Mac and keeps local reads unchanged", async () => {
+  const key = randomBytes(32);
+  const directory = await mkdtemp(join(tmpdir(), "mac-operator-host-monitor-"));
+  const store = new BrokerStore(join(directory, "broker.sqlite"));
+  const calls: string[] = [];
+  const broker = new Broker({
+    store,
+    policy: createDefaultPolicy("edge-1", true, ["mac.system.read", "mac.process.read"]),
+    edgeAuthenticationKeys: testKeyring(key),
+    now: () => NOW,
+    hostMonitor: {
+      async summary(host) {
+        calls.push(`summary:${host}`);
+        return { osVersion: "macOS 27.0.1", architecture: "arm64", cpuCount: 10, memoryBytes: 1024, uptimeSeconds: 60,
+          load: { one: 1, five: 1, fifteen: 1 }, usage: { gpuUsedPercent: 5, volumes: [{ mount: "/Volumes/Disk", totalBytes: 10, freeBytes: 4 }] } };
+      },
+      async remoteProcesses(limit, sort) {
+        calls.push(`processes:${limit}:${sort}`);
+        return { processes: [{ pid: 7, name: "vm", executable: "/usr/bin/vm", cpuPercent: 1, memoryBytes: 2, owner: "uid:501" }], truncated: true };
+      }
+    }
+  });
+  const call = (id: string, tool: string, args: Record<string, unknown>, scope: Scope) =>
+    broker.handle(signRequest(unsigned({ requestId: id, nonce: `${id}-nonce`, tool, arguments: args }, [scope]), key));
+  try {
+    const summary = await call("host-summary", "mac_system_summary", { host: "m4", include_usage: true }, "mac.system.read");
+    assert.ok(summary.ok, JSON.stringify(summary));
+    assert.deepEqual(summary.data, { host: "m4", os_version: "macOS 27.0.1", architecture: "arm64", cpu_count: 10, memory_bytes: 1024, uptime_seconds: 60,
+      usage: { gpu_used_percent: 5, volumes: [{ mount: "/Volumes/Disk", total_bytes: 10, free_bytes: 4 }] } });
+    const processes = await call("host-processes", "mac_process_list", { host: "m4", limit: 3, sort: "memory" }, "mac.process.read");
+    assert.ok(processes.ok, JSON.stringify(processes));
+    assert.equal((processes.data as { host: string }).host, "m4");
+    const local = await call("host-local", "mac_system_summary", {}, "mac.system.read");
+    assert.ok(local.ok, JSON.stringify(local));
+    assert.equal("host" in (local.data as object) || "usage" in (local.data as object), false);
+    const unknown = await call("host-unknown", "mac_system_summary", { host: "10.0.0.9" }, "mac.system.read");
+    assert.equal(unknown.ok, false);
+    assert.equal(unknown.ok ? "" : unknown.result_class, "PRECONDITION_FAILED");
+    assert.deepEqual(calls, ["summary:m4", "processes:3:memory"]);
+  } finally {
+    await broker.close();
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("Broker bounds concurrent requests per principal session", async () => {
   const key = randomBytes(32);
   const directory = await mkdtemp(join(tmpdir(), "mac-operator-session-capacity-"));

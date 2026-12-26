@@ -10,7 +10,7 @@
   "normalized_target_type": "host",
   "timeout_ms": 5000,
   "output_cap_bytes": 131072,
-  "network_policy": "none",
+  "network_policy": "explicit_provisioned_allowlist",
   "filesystem_policy": "none",
   "secret_policy": "redact",
   "approval_policy": "trusted_read",
@@ -23,9 +23,9 @@
   "audit_class": "observe",
   "tool_delivery_wave": "wave_2",
   "implementation_status": "planned",
-  "purpose": "return bounded macOS version, architecture, CPU, memory, uptime and load facts.",
-  "input_summary": "include_load?:boolean.",
-  "output_summary": "sanitized system summary.",
+  "purpose": "return bounded macOS version, architecture, CPU, memory, uptime and load facts, optionally with current usage, for this Mac or the owner-configured second Mac.",
+  "input_summary": "include_load?:boolean, host?:local|m4, include_usage?:boolean.",
+  "output_summary": "sanitized system summary; usage has CPU, memory, swap, GPU and volume capacity.",
   "input_schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "mac_system_summary input",
@@ -33,6 +33,15 @@
     "additionalProperties": false,
     "properties": {
       "include_load": {
+        "type": "boolean"
+      },
+      "host": {
+        "enum": [
+          "local",
+          "m4"
+        ]
+      },
+      "include_usage": {
         "type": "boolean"
       }
     },
@@ -63,7 +72,9 @@
       "tool": {
         "const": "mac_system_summary"
       },
-      "result_class": { "const": "SUCCEEDED" },
+      "result_class": {
+        "const": "SUCCEEDED"
+      },
       "data": {
         "type": "object",
         "additionalProperties": false,
@@ -117,6 +128,78 @@
               "one",
               "five",
               "fifteen"
+            ]
+          },
+          "host": {
+            "enum": [
+              "local",
+              "m4"
+            ]
+          },
+          "usage": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cpu_used_percent": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "memory_free_percent": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "swap_used_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000000000
+              },
+              "swap_total_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1000000000000
+              },
+              "gpu_used_percent": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "volumes": {
+                "type": "array",
+                "minItems": 0,
+                "maxItems": 32,
+                "uniqueItems": false,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "mount": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "total_bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000000000000
+                    },
+                    "free_bytes": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000000000000000
+                    }
+                  },
+                  "required": [
+                    "mount",
+                    "total_bytes",
+                    "free_bytes"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "volumes"
             ]
           }
         },
