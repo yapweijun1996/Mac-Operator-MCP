@@ -6,10 +6,10 @@
 (`local`/`m4`) and `include_usage`; `mac_process_list` takes `host`. See `docs/host-monitoring.md`. No new tool or scope.
 Suite on Node 24 before the commit: 2,476 passed, 19 skipped, 0 failed.
 
-Live through MCP: `mac_health`, the local summary, `host=m4` summary and `host=m4` process list. `include_usage` was not
-tried through MCP (the calling client still had the old input schema and sent the boolean as text); the deployed module
-read usage for both Macs when run from a shell. The M4 key can only run the probe script. Backup:
-`MacOperator-backups/host-monitoring-20261226-141955` (previous build `462af92`). Not pushed.
+Live through MCP: `mac_health`, the local summary, `host=m4` summary, `host=m4` process list and, later the same day,
+`include_usage` for both hosts. The claude.ai client had kept the old input schema and sent the boolean as text; it worked
+in a new session after the connector was reconnected. The M4 key can only run the probe script. Backup:
+`MacOperator-backups/host-monitoring-20261226-141955` (previous build `462af92`). Pushed to GitHub through `53353db`.
 
 The audit evidence for a `host=m4` process list said "native metadata"; fixed in source, ships with the next deploy.
 
