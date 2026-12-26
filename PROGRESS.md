@@ -11,7 +11,9 @@ Live through MCP: `mac_health`, the local summary, `host=m4` summary, `host=m4` 
 in a new session after the connector was reconnected. The M4 key can only run the probe script. Backup:
 `MacOperator-backups/host-monitoring-20261226-141955` (previous build `462af92`). Pushed to GitHub through `53353db`.
 
-The audit evidence for a `host=m4` process list said "native metadata"; fixed in source, ships with the next deploy.
+The audit evidence for a `host=m4` process list said "native metadata". The fix went live with `d898d50` at about 14:32 +08
+(about 12 s offline); `mac_health` and a `host=m4` process list with the new wording succeeded. Backup:
+`MacOperator-backups/audit-wording-20261226-143208` (previous build `17374dc`).
 
 ## Unstarted terminal commands recorded as failed: DEPLOYED — 2026-12-26
 
