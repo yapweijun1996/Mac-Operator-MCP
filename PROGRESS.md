@@ -1,10 +1,16 @@
 # Mac-Operator-MCP Progress
 
-## Second-Mac health: temperatures, SSD SMART and alerts: NOT DEPLOYED — 2026-12-26
+## Second-Mac health: temperatures, SSD SMART and alerts: DEPLOYED — 2026-12-26
 
 `usage` adds `disks` (SMART, temperature, wear, media errors) and CPU/GPU temperature where `macmon` is installed. The service
 checks each Mac every five minutes and notifies on this Mac after two bad readings; limits are in `docs/host-monitoring.md`.
 Suite on Node 24: 2,479 passed, 19 skipped, 0 failed.
+
+`9d80713` is live since about 14:40 +08 (about 13 s offline). `macmon` 0.12.3 was installed on this Mac and the new probe
+script copied to the M4. After the start `mac_health` and a `host=m4` summary succeeded, and no `HOST_ALERT` was logged
+over two check intervals. No alert has been seen on screen yet, and the new `usage` fields have not been read through MCP.
+Backup: `MacOperator-backups/host-health-20261226-144020` (previous build `d898d50`); the old M4 script is beside the
+new one as `host-probe.sh.before-sensors`.
 
 ## Second-Mac monitoring in the existing tools: DEPLOYED — 2026-12-26
 
